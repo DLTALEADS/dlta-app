@@ -55,6 +55,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: v
 .source-seg.active { background: #2D6BFF; color: #fff; }
 .whoami { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #8A8A8E; margin-bottom: 8px; }
 .whoami b { color: #fff; }
+.crm-sync { font-size: 11px; color: #8A8A8E; margin: -4px 0 8px; }
+.crm-sync:empty { display: none; }
+.crm-sync .warn { color: #FF9F0A; }
 .whoami button { background: none; border: 1px solid #2A2A2D; border-radius: 8px; color: #8A8A8E; font-size: 11px; padding: 3px 8px; cursor: pointer; font-family: inherit; }
 .owner-tag { font-size: 11px; color: #8A8A8E; border: 1px solid #2A2A2D; border-radius: 6px; padding: 1px 6px; }
 .owner-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px; font-size: 13px; color: #8A8A8E; border-bottom: 1px solid #2A2A2D; }
@@ -386,6 +389,7 @@ textarea.field-input { min-height: 110px; resize: none; line-height: 1.6; }
       <div class="stats"><b id="calledCount">0</b> worked · <b id="totalCount">0</b> <span id="totalLabel">total</span></div>
     </div>
     <div class="whoami" id="whoami"></div>
+    <div class="crm-sync" id="crmSync"></div>
     <div class="source-picker" id="sourcePicker"></div>
     <div class="source-picker" id="ownerPicker"></div>
     <div class="search-row">
@@ -1328,6 +1332,7 @@ function logout() {
   try { localStorage.removeItem('dlta_session'); } catch (e) {}
   SESSION = null;
   leads = [];
+  loadCrmSync();
   closeDetail();
   showLogin();
 }
@@ -1391,6 +1396,7 @@ function startApp() {
   pickDueTab = true;
   if (!AGENT_LIST.length) api('agents').then(function(r) { AGENT_LIST = (r && r.agents) || []; });
   renderWhoami();
+  loadCrmSync();
   renderOwnerPicker();
   renderSourcePicker();
   loadLeads();
@@ -1400,6 +1406,20 @@ function renderWhoami() {
   document.getElementById('whoami').innerHTML = SESSION
     ? '<span>Logged in as <b>' + SESSION.name + '</b>' + (SESSION.role === 'admin' ? ' (admin)' : '') + '</span><button onclick="logout()">Log out</button>'
     : '';
+}
+
+// Admin only: one line showing the EspoCRM call log queue.
+function loadCrmSync() {
+  var el = document.getElementById('crmSync');
+  if (!SESSION || SESSION.role !== 'admin') { el.innerHTML = ''; return; }
+  api('espoStatus').then(function(res) {
+    if (!res || !res.ok) { el.innerHTML = ''; return; }
+    if (!res.enabled) { el.textContent = 'CRM sync: off'; return; }
+    var txt = 'CRM sync: ' + res.waiting + ' waiting';
+    var failed = res.failed ? ', <span class="warn">' + res.failed + ' failed</span>' : '';
+    el.innerHTML = txt + failed;
+    el.title = (res.errors || []).map(function(e) { return e.lead_id + ': ' + e.error; }).join('\n');
+  }).catch(function() { el.innerHTML = ''; });
 }
 
 function renderOwnerPicker() {
@@ -1472,9 +1492,11 @@ function renderOwnerBar() {
 function saveToSheet(row, updates) {
   var l = getLead(row);
   // Name the tab the user is reading so every write lands on the same source.
-  api('save', { sheet: currentSource, row: row, lead_id: l ? l.leadId : '', updates: updates })
+  var dialed = lastDialed.row === row ? lastDialed.num : '';
+  api('save', { sheet: currentSource, row: row, lead_id: l ? l.leadId : '', updates: updates, dialed: dialed })
     .then(function(res) {
       if (res.ok) {
+        loadCrmSync();
         if (l && l.assignedTo !== res.assigned_to) { l.assignedTo = res.assigned_to; renderList(); loadDripQueue(); }
         if (currentId === row) renderOwnerBar();
         return;
@@ -1746,7 +1768,14 @@ function renderDetail() {
   document.getElementById('detailBody').innerHTML = html;
 }
 
-function dial(num) { if (!num) return; window.location.href = 'tel:' + String(num).replace(/\D/g,''); }
+// Remembers the last number dialed on this lead so the CRM call log can show it.
+var lastDialed = { row: null, num: '' };
+function dial(num) {
+  if (!num) return;
+  var digits = String(num).replace(/\D/g,'');
+  lastDialed = { row: currentId, num: digits };
+  window.location.href = 'tel:' + digits;
+}
 
 // ── Canned text templates: dropdown inside the lead ──
 // Tapping the Text button opens a menu of templates by name. Selecting one

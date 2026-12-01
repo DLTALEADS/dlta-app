@@ -34,12 +34,25 @@ function makeEnv() {
   }
   const ss = { getSheetByName: n => tabs[n] || null, insertSheet: n => makeSheet(n, []) };
   const props = {}; const cache = {}; const triggers = [];
+  // Fake UrlFetchApp: records every request; env.espo decides the reply.
+  const fetches = [];
+  const espo = { handler: () => ({ code: 200, body: '{}' }) };
   const toSigned = buf => Array.from(buf).map(b => (b > 127 ? b - 256 : b));
   const ctx = {
     SpreadsheetApp: { openById: () => ss },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) },
     CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
-    ScriptApp: { getProjectTriggers: () => triggers, newTrigger: fn => ({ timeBased: () => ({ everyDays: () => ({ atHour: () => ({ create: () => triggers.push({ getHandlerFunction: () => fn }) }) }) }) }) },
+    ScriptApp: { getProjectTriggers: () => triggers, newTrigger: fn => {
+      const t = { create: () => triggers.push({ getHandlerFunction: () => fn }) };
+      return { timeBased: () => ({ everyDays: () => ({ atHour: () => t }), everyMinutes: () => t }) };
+    } },
+    UrlFetchApp: { fetch: (url, opts) => {
+      const req = { url, method: String(opts.method || 'get').toUpperCase(), headers: opts.headers || {}, body: opts.payload ? JSON.parse(opts.payload) : null };
+      fetches.push(req);
+      const r = espo.handler(req);
+      if (r.throws) throw new Error(r.throws);
+      return { getResponseCode: () => r.code, getContentText: () => r.body };
+    } },
     Session: { getScriptTimeZone: () => 'America/Chicago' },
     console: { log: () => {} },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
@@ -68,7 +81,7 @@ function makeEnv() {
   const lead = id => { const r = headers.map(() => ''); r[0] = id; r[2] = 'Owner ' + id; r[3] = id + ' Main St'; r[12] = '708555' + String(1000 + id.length); return r; };
   makeSheet('dlta-leads-formatted', [headers, lead('L1'), lead('L2'), lead('L3')]);
   const call = req => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(req) } }).s);
-  return { ctx, tabs, call, cache, triggers };
+  return { ctx, tabs, call, cache, triggers, props, fetches, espo };
 }
 
 let passed = 0;
@@ -81,13 +94,13 @@ const S = 'dlta-leads-formatted';
 test('setup adds 4 columns after column 45 and an agents tab', () => {
   ctx.setup();
   const h = tabs[S].data[0];
-  assert.strictEqual(h.length, 53);
+  assert.strictEqual(h.length, 54);
   assert.deepStrictEqual(h.slice(45), ['assigned_to', 'assigned_at', 'last_called_by', 'last_called_at',
-    'drip_start', 'drip_step', 'drip_next', 'drip_status']);
+    'drip_start', 'drip_step', 'drip_next', 'drip_status', 'espo_lead_id']);
   assert.strictEqual(h[0], 'lead_id');
   assert.strictEqual(tabs.agents.data.length, 5);
   ctx.setup(); // idempotent
-  assert.strictEqual(tabs[S].data[0].length, 53);
+  assert.strictEqual(tabs[S].data[0].length, 54);
 });
 
 test('a 45-column runner append still lands cleanly (pool)', () => {
@@ -182,10 +195,12 @@ test('resetPin lets an agent pick a new PIN', () => {
   assert.ok(r.ok && r.firstTime);
 });
 
-test('setup creates appointments tab and exactly one daily sweep trigger', () => {
+test('setup creates appointments tab, one daily sweep trigger and one CRM queue trigger', () => {
   assert.ok(tabs.appointments);
   ctx.setup();
-  assert.strictEqual(env.triggers.length, 1);
+  const names = env.triggers.map(t => t.getHandlerFunction()).sort();
+  assert.deepStrictEqual(names, ['processEspoQueue', 'sweepOverdue']);
+  assert.strictEqual(typeof ctx.processEspoQueue, 'function', 'trigger target exists');
 });
 
 test('appointments: add, list own only, delete own only', () => {
@@ -277,6 +292,237 @@ test('drip: a stop status ends it; sweep moves call days without the app open', 
   e.ctx.sweepOverdue();
   assert.strictEqual(r2[50], 2, 'call step advanced by the daily run');
   assert.ok(r2[22], 'follow-up date set for the call day');
+});
+
+// ───────────────────────── EspoCRM call log ─────────────────────────
+
+const ESPO_ID = 'espo-lead-fake-1';
+const ESPO_USER = 'espo-user-fake-tom';
+function espoEnv(opts = {}) {
+  const e = makeEnv(); e.ctx.setup();
+  if (opts.on !== false) {
+    e.props.ESPO_URL = 'https://crm.example.test';
+    e.props.ESPO_API_KEY = 'test-key-not-real';
+    e.props.ESPO_SYNC_ON = '1';
+  }
+  const ag = e.tabs.agents.data;
+  ag[2][ag[0].indexOf('espo_user_id')] = ESPO_USER; // Tom
+  e.token = e.call({ action: 'login', name: 'Tom', pin: '1111' }).token;
+  e.admin = e.call({ action: 'login', name: 'George', pin: '2222' }).token;
+  // Default Espo: L1 exists, everything else not yet.
+  e.espo.handler = req => {
+    if (req.method === 'GET' && /\/api\/v1\/Lead\?/.test(req.url)) {
+      const v = decodeURIComponent(/where%5B0%5D%5Bvalue%5D=([^&]*)/.exec(req.url)[1]);
+      return { code: 200, body: JSON.stringify({ total: v === 'L1' ? 1 : 0, list: v === 'L1' ? [{ id: ESPO_ID, cLeadId: 'L1' }] : [] }) };
+    }
+    if (req.method === 'POST') return { code: 200, body: JSON.stringify({ id: 'new-' + e.fetches.length }) };
+    return { code: 404, body: '' };
+  };
+  e.col = n => e.tabs[S].data[0].indexOf(n);
+  e.queue = () => e.tabs.espo_queue.data.slice(1);
+  e.saveCall = (row, id, updates, extra) => e.call(Object.assign({ action: 'save', sheet: S, row, lead_id: id, token: e.token, updates }, extra || {}));
+  return e;
+}
+const noLeadWrites = e => e.fetches.forEach(f =>
+  assert.ok(!(/\/Lead(\/|\?|$)/.test(f.url.split('/api/v1')[1]) && f.method !== 'GET'), 'never writes a Lead: ' + f.method + ' ' + f.url));
+
+test('setup adds espo_user_id to agents and an espo_queue tab', () => {
+  const e = espoEnv();
+  assert.ok(e.tabs.agents.data[0].includes('espo_user_id'));
+  assert.strictEqual(JSON.stringify(e.tabs.espo_queue.data[0]), JSON.stringify(['queued_at', 'sheet', 'lead_row', 'lead_id', 'payload_json', 'attempts', 'last_error']));
+  e.ctx.setup();
+  assert.strictEqual(e.tabs.agents.data[0].filter(h => h === 'espo_user_id').length, 1, 'idempotent');
+});
+
+test('espo: save queues a job and makes no network call', () => {
+  const e = espoEnv();
+  const r = e.saveCall(2, 'L1', { notes: '11/30/2026|callback|Wants a call Tuesday', call_status: 'callback', lead_status: 'callback' }, { dialed: '7085551002' });
+  assert.ok(r.ok);
+  assert.strictEqual(e.fetches.length, 0, 'no fetch inside save');
+  assert.strictEqual(e.queue().length, 1);
+  const job = JSON.parse(e.queue()[0][4]);
+  assert.deepStrictEqual([job.lead_id, job.agent, job.disposition, job.note, job.touch, job.phone],
+    ['L1', 'Tom', 'callback', 'Wants a call Tuesday', 'call', '7085551002']);
+  assert.ok(job.ts);
+  e.saveCall(2, 'L1', { follow_up_date: '2026-12-09' });
+  assert.strictEqual(e.queue().length, 1, 'a follow-up date change alone is not an activity');
+});
+
+test('espo: a found Lead gets a Call', () => {
+  const e = espoEnv();
+  e.saveCall(2, 'L1', { notes: '11/30/2026|callback|Wants a call Tuesday', call_status: 'callback', lead_status: 'callback' }, { dialed: '7085551002' });
+  e.ctx.processEspoQueue();
+  const get = e.fetches[0];
+  assert.strictEqual(get.method, 'GET');
+  assert.ok(get.url.startsWith('https://crm.example.test/api/v1/Lead?'));
+  assert.ok(get.url.includes('where%5B0%5D%5Battribute%5D=cLeadId') && get.url.includes('where%5B0%5D%5Bvalue%5D=L1'));
+  assert.strictEqual(get.headers['X-Api-Key'], 'test-key-not-real');
+  const post = e.fetches[1];
+  assert.strictEqual(post.method, 'POST'); assert.ok(post.url.endsWith('/api/v1/Call'));
+  assert.strictEqual(post.body.name, 'Callback - Tom');
+  assert.strictEqual(post.body.status, 'Held'); assert.strictEqual(post.body.direction, 'Outbound');
+  assert.strictEqual(post.body.parentType, 'Lead'); assert.strictEqual(post.body.parentId, ESPO_ID);
+  assert.strictEqual(post.body.assignedUserId, ESPO_USER);
+  assert.ok(/Wants a call Tuesday/.test(post.body.description) && /7085551002/.test(post.body.description));
+  assert.ok(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(post.body.dateStart));
+  assert.strictEqual(e.queue().length, 0, 'job deleted on success');
+  assert.strictEqual(e.tabs[S].data[1][e.col('espo_lead_id')], ESPO_ID, 'Espo id saved on the lead');
+  noLeadWrites(e);
+});
+
+test('espo: a plain called save is Not Held', () => {
+  const e = espoEnv();
+  e.saveCall(2, 'L1', { call_status: 'called', lead_status: 'called', notes: '11/30/2026|called|left vm' });
+  e.ctx.processEspoQueue();
+  const post = e.fetches.find(f => f.method === 'POST');
+  assert.strictEqual(post.body.status, 'Not Held'); assert.strictEqual(post.body.name, 'Called - Tom');
+});
+
+test('espo: a second save reuses espo_lead_id with no second search', () => {
+  const e = espoEnv();
+  e.saveCall(2, 'L1', { call_status: 'called', lead_status: 'called' });
+  e.ctx.processEspoQueue();
+  e.saveCall(2, 'L1', { call_status: 'callback', lead_status: 'callback' });
+  e.ctx.processEspoQueue();
+  assert.strictEqual(e.fetches.filter(f => f.method === 'GET').length, 1, 'one search total');
+  assert.strictEqual(e.fetches.filter(f => f.method === 'POST' && f.url.endsWith('/Call')).length, 2);
+  assert.strictEqual(e.queue().length, 0);
+});
+
+test('espo: two jobs for one lead in the same run search once', () => {
+  const e = espoEnv();
+  e.saveCall(2, 'L1', { call_status: 'called', lead_status: 'called' });
+  e.saveCall(2, 'L1', { call_status: 'callback', lead_status: 'callback' });
+  e.ctx.processEspoQueue();
+  assert.strictEqual(e.fetches.filter(f => f.method === 'GET').length, 1);
+  assert.strictEqual(e.queue().length, 0);
+});
+
+test('espo: a Lead not found yet keeps the job and makes no create call', () => {
+  const e = espoEnv();
+  e.saveCall(3, 'L2', { call_status: 'called', lead_status: 'called' });
+  e.ctx.processEspoQueue();
+  e.ctx.processEspoQueue();
+  assert.ok(e.fetches.every(f => f.method === 'GET'), 'only searches');
+  assert.strictEqual(e.queue().length, 1);
+  assert.strictEqual(e.queue()[0][5], 0, 'waiting for n8n does not use up attempts');
+  assert.ok(/not in Espo yet/.test(e.queue()[0][6]));
+  assert.strictEqual(e.tabs[S].data[2][e.col('espo_lead_id')] || '', '');
+  noLeadWrites(e);
+});
+
+test('espo: a Lead still missing after 24 hours stops retrying but keeps the row', () => {
+  const e = espoEnv();
+  e.saveCall(3, 'L2', { call_status: 'called', lead_status: 'called' });
+  e.tabs.espo_queue.data[1][0] = new Date(Date.now() - 25 * 3600000).toISOString();
+  e.ctx.processEspoQueue();
+  assert.strictEqual(e.queue()[0][5], 12);
+  const n = e.fetches.length;
+  e.ctx.processEspoQueue();
+  assert.strictEqual(e.fetches.length, n, 'no more tries');
+  assert.strictEqual(e.queue().length, 1);
+});
+
+test('espo: Espo returning 500 keeps the job while the Sheet save still returns ok', () => {
+  const e = espoEnv();
+  e.espo.handler = () => ({ code: 500, body: 'Internal Server Error' });
+  const r = e.saveCall(2, 'L1', { notes: '11/30/2026|called|no answer', call_status: 'called', lead_status: 'called' });
+  assert.ok(r.ok);
+  assert.strictEqual(e.tabs[S].data[1][20], '11/30/2026|called|no answer', 'Sheet written');
+  e.ctx.processEspoQueue();
+  assert.strictEqual(e.queue().length, 1);
+  assert.strictEqual(e.queue()[0][5], 1);
+  assert.ok(/500/.test(e.queue()[0][6]));
+  assert.ok(!/test-key-not-real/.test(e.queue()[0][6]), 'key never stored in the error');
+  for (let i = 0; i < 15; i++) e.ctx.processEspoQueue();
+  assert.strictEqual(e.queue()[0][5], 12, 'stops at 12 attempts');
+  assert.strictEqual(e.queue().length, 1, 'row kept');
+  assert.strictEqual(e.fetches.length, 12);
+});
+
+test('espo: Espo unreachable (fetch throws) is a failed attempt, save unaffected', () => {
+  const e = espoEnv();
+  e.espo.handler = () => ({ throws: 'Address unavailable' });
+  assert.ok(e.saveCall(2, 'L1', { call_status: 'called', lead_status: 'called' }).ok);
+  e.ctx.processEspoQueue();
+  assert.strictEqual(e.queue()[0][5], 1); assert.ok(/Address unavailable/.test(e.queue()[0][6]));
+});
+
+test('espo: a door knock makes a Note, mail makes a Note, a text makes a Call', () => {
+  const e = espoEnv();
+  e.saveCall(2, 'L1', { notes: '11/30/2026|door knock|door knock logged', call_status: 'door knock' });
+  e.saveCall(2, 'L1', { notes: 'x|||11/30/2026|mail sent|mail sent logged', call_status: 'mail sent' });
+  e.saveCall(2, 'L1', { text_sent: 'TRUE', text_sent_timestamp: '2026-11-30' });
+  e.ctx.processEspoQueue();
+  const posts = e.fetches.filter(f => f.method === 'POST');
+  assert.deepStrictEqual(posts.map(p => p.url.split('/api/v1/')[1]), ['Note', 'Note', 'Call']);
+  assert.strictEqual(posts[0].body.type, 'Post');
+  assert.strictEqual(posts[0].body.parentType, 'Lead'); assert.strictEqual(posts[0].body.parentId, ESPO_ID);
+  assert.ok(/^Door Knock - Tom/.test(posts[0].body.post) && /door knock logged/.test(posts[0].body.post));
+  assert.ok(/^Mail Sent - Tom/.test(posts[1].body.post));
+  assert.strictEqual(posts[2].body.name, 'Text Sent - Tom'); assert.strictEqual(posts[2].body.status, 'Not Held');
+  assert.strictEqual(e.queue().length, 0);
+  noLeadWrites(e);
+});
+
+test('espo: with ESPO_SYNC_ON off or properties missing, no fetch happens', () => {
+  const off = espoEnv({ on: false });
+  off.saveCall(2, 'L1', { call_status: 'called', lead_status: 'called' });
+  off.ctx.processEspoQueue();
+  assert.strictEqual(off.fetches.length, 0); assert.strictEqual(off.queue().length, 0);
+  for (const missing of ['ESPO_SYNC_ON', 'ESPO_URL', 'ESPO_API_KEY']) {
+    const e = espoEnv();
+    e.saveCall(2, 'L1', { call_status: 'called', lead_status: 'called' });
+    if (missing === 'ESPO_SYNC_ON') e.props.ESPO_SYNC_ON = '0'; else delete e.props[missing];
+    assert.ok(e.saveCall(2, 'L1', { call_status: 'callback', lead_status: 'callback' }).ok);
+    assert.strictEqual(e.queue().length, 1, 'nothing new queued while off: ' + missing);
+    e.ctx.processEspoQueue();
+    assert.strictEqual(e.fetches.length, 0, 'no fetch with ' + missing + ' off');
+  }
+});
+
+test('espo: a job already sent on a run that could not clean up is not sent twice', () => {
+  const e = espoEnv();
+  e.saveCall(2, 'L1', { call_status: 'called', lead_status: 'called' });
+  const job = JSON.parse(e.queue()[0][4]);
+  e.cache['espo_sent_' + job.job_id] = '1';
+  e.ctx.processEspoQueue();
+  assert.strictEqual(e.fetches.length, 0); assert.strictEqual(e.queue().length, 0);
+});
+
+test('espo: a sheet row that moved still gets its espo_lead_id', () => {
+  const e = espoEnv();
+  e.saveCall(2, 'L1', { call_status: 'called', lead_status: 'called' });
+  const d = e.tabs[S].data; const moved = d.splice(1, 1)[0]; d.push(moved); // L1 now on the last row
+  e.ctx.processEspoQueue();
+  assert.strictEqual(d[d.length - 1][e.col('espo_lead_id')], ESPO_ID);
+  assert.strictEqual(d[1][e.col('espo_lead_id')] || '', '', 'other lead untouched');
+});
+
+test('espoStatus is admin only and reports queue length and recent errors', () => {
+  const e = espoEnv();
+  assert.strictEqual(e.call({ action: 'espoStatus', token: e.token }).code, 403);
+  e.espo.handler = () => ({ code: 500, body: 'down' });
+  for (let i = 0; i < 7; i++) e.saveCall(2, 'L1', { call_status: 'called', lead_status: 'called' });
+  e.ctx.processEspoQueue();
+  const s = e.call({ action: 'espoStatus', token: e.admin });
+  assert.ok(s.ok && s.enabled);
+  assert.strictEqual(s.waiting, 7); assert.strictEqual(s.failed, 0);
+  assert.strictEqual(s.errors.length, 5);
+  assert.ok(/500/.test(s.errors[0].error));
+  e.props.ESPO_SYNC_ON = '';
+  assert.strictEqual(e.call({ action: 'espoStatus', token: e.admin }).enabled, false);
+});
+
+test('espo: no code path ever POSTs or PUTs to /Lead', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps-script', 'Code.gs'), 'utf8');
+  const calls = src.match(/espoFetch_\(cfg, '\w+', '[^']*/g);
+  assert.ok(calls.length >= 3);
+  calls.forEach(c => {
+    const [, method, p] = /espoFetch_\(cfg, '(\w+)', '([^']*)/.exec(c);
+    if (/^Lead\b/.test(p)) assert.strictEqual(method, 'get', 'Lead is read only: ' + c);
+  });
+  assert.ok(!/UrlFetchApp\.fetch/.test(src.replace(/function espoFetch_[\s\S]*?\n}\n/, '')), 'all requests go through espoFetch_');
 });
 
 console.log('\n' + passed + ' tests passed');

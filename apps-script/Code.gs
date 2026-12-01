@@ -81,6 +81,24 @@ var DRIP_STOP = ['appointment', 'notinterested', 'dnc', 'listed', 'referred'];
 var MAILERS_TAB = 'mailers';
 var MAILER_HEADERS = ['added_at', 'agent', 'sheet', 'lead_row', 'lead_id', 'owner_name', 'address_street',
   'address_city', 'address_state', 'address_zip', 'drip_step', 'mailed'];
+// ───── EspoCRM call log ─────
+// Every dialer save queues a job; processEspoQueue (5 minute trigger) sends it
+// to Espo as a Call or a Note on the matching Lead. Leads themselves belong to
+// the n8n "DLTA Sheet → EspoCRM" workflow: this code never creates or edits one.
+// Config lives only in Script Properties: ESPO_URL, ESPO_API_KEY, ESPO_SYNC_ON ("1").
+var ESPO_COLS = ['espo_lead_id'];
+var ESPO_QUEUE_TAB = 'espo_queue';
+var ESPO_QUEUE_HEADERS = ['queued_at', 'sheet', 'lead_row', 'lead_id', 'payload_json', 'attempts', 'last_error'];
+var ESPO_MAX_ATTEMPTS = 12;          // 12 runs, 5 minutes apart: about an hour
+var ESPO_NOT_FOUND_HOURS = 24;       // give up waiting for n8n to create the Lead after this
+var ESPO_RUN_BUDGET_MS = 4 * 60 * 1000;
+// Dispositions where the agent actually reached someone (Call status Held).
+var ESPO_HELD = ['callback', 'appointment', 'notinterested', 'listed', 'referred'];
+var ESPO_LABELS = {
+  called: 'Called', 'new': 'Called', callback: 'Callback', appointment: 'Appt Set',
+  notinterested: 'Not Interested', dnc: 'DNC', listed: 'Listed', referred: 'Referred',
+  'door knock': 'Door Knock', 'mail sent': 'Mail Sent', 'letter sent': 'Letter Sent', text: 'Text Sent'
+};
 var TOKEN_HOURS = 12;
 var MAX_BAD_PINS = 5;
 var LOCKOUT_SECONDS = 15 * 60;
@@ -95,7 +113,7 @@ function setup() {
     var lastCol = sh.getLastColumn();
     var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
     var col = lastCol;
-    OWNER_COLS.concat(DRIP_COLS).forEach(function (h) {
+    OWNER_COLS.concat(DRIP_COLS, ESPO_COLS).forEach(function (h) {
       if (headers.indexOf(h) === -1) {
         col++;
         sh.getRange(1, col).setValue(h);
@@ -124,6 +142,14 @@ function setup() {
   if (!ss.getSheetByName(MAILERS_TAB)) {
     ss.insertSheet(MAILERS_TAB).appendRow(MAILER_HEADERS);
   }
+  // Agents get an espo_user_id column (the Espo User id, filled in by hand).
+  var ag = ss.getSheetByName(AGENTS_TAB);
+  var agLast = Math.max(ag.getLastColumn(), AGENT_HEADERS.length);
+  var agHeaders = ag.getRange(1, 1, 1, agLast).getValues()[0].map(String);
+  if (agHeaders.indexOf('espo_user_id') === -1) ag.getRange(1, agLast + 1).setValue('espo_user_id');
+  if (!ss.getSheetByName(ESPO_QUEUE_TAB)) {
+    ss.insertSheet(ESPO_QUEUE_TAB).appendRow(ESPO_QUEUE_HEADERS);
+  }
   if (!ss.getSheetByName(APPT_TAB)) {
     ss.insertSheet(APPT_TAB).appendRow(APPT_HEADERS);
   }
@@ -132,6 +158,11 @@ function setup() {
     return t.getHandlerFunction() === 'sweepOverdue';
   });
   if (!hasSweep) ScriptApp.newTrigger('sweepOverdue').timeBased().everyDays(1).atHour(6).create();
+  // CRM call log, every 5 minutes. Does nothing until ESPO_SYNC_ON is "1".
+  var hasEspo = ScriptApp.getProjectTriggers().some(function (t) {
+    return t.getHandlerFunction() === 'processEspoQueue';
+  });
+  if (!hasEspo) ScriptApp.newTrigger('processEspoQueue').timeBased().everyMinutes(5).create();
   var props = PropertiesService.getScriptProperties();
   if (!props.getProperty('TOKEN_SECRET')) {
     props.setProperty('TOKEN_SECRET', Utilities.getUuid() + Utilities.getUuid());
@@ -189,6 +220,10 @@ function route_(req) {
   if (action === 'appts') return listAppts_(user);
   if (action === 'addAppt') return withLock_(function () { return addAppt_(user, req); });
   if (action === 'deleteAppt') return withLock_(function () { return deleteAppt_(user, req); });
+  if (action === 'espoStatus') {
+    if (user.r !== 'admin') return { ok: false, code: 403, error: 'admin_only' };
+    return espoStatus_();
+  }
   if (action === 'assign') {
     if (user.r !== 'admin') return { ok: false, code: 403, error: 'admin_only' };
     return withLock_(function () { return assign_(req); });
@@ -368,6 +403,8 @@ function save_(user, req) {
   if (st && DRIP_STOP.indexOf(st) !== -1) dripStop_(sh, r.row, r.col);
   sh.getRange(r.row, r.col.last_called_by).setValue(user.n);
   sh.getRange(r.row, r.col.last_called_at).setValue(now);
+  // The Sheet write is done. Queue the CRM log; never let it fail the save.
+  try { espoEnqueue_(user, req, r, updates, now); } catch (err) { console.log('espo enqueue skipped: ' + err); }
   return { ok: true, assigned_to: owner };
 }
 
@@ -583,6 +620,235 @@ function deleteAppt_(user, req) {
     return { ok: true };
   }
   return { ok: false, code: 404, error: 'not_found' };
+}
+
+// ───────────────────────── EspoCRM call log ─────────────────────────
+
+// Returns { url, key } when Espo sync is configured and switched on, else null.
+function espoConfig_() {
+  var p = PropertiesService.getScriptProperties();
+  if (String(p.getProperty('ESPO_SYNC_ON') || '').trim() !== '1') return null;
+  var url = String(p.getProperty('ESPO_URL') || '').trim().replace(/\/+$/, '');
+  var key = String(p.getProperty('ESPO_API_KEY') || '').trim();
+  if (!url || !key) return null;
+  return { url: url, key: key };
+}
+
+// Last history entry ("date|type|text") added by this save, or ''.
+function newNoteText_(oldNotes, newNotes) {
+  newNotes = String(newNotes || '');
+  if (!newNotes || newNotes === String(oldNotes || '')) return '';
+  var parts = newNotes.split('|||');
+  var last = parts[parts.length - 1].split('|');
+  return (last.length >= 3 ? last.slice(2).join('|') : last.join('|')).trim();
+}
+
+// Called from save_() after the Sheet write. Sheet only, no network.
+function espoEnqueue_(user, req, r, updates, now) {
+  if (!espoConfig_()) return;
+  var touch;
+  var cs = String(updates.call_status || '').toLowerCase().trim();
+  if (String(updates.text_sent || '').toUpperCase() === 'TRUE') touch = 'text';
+  else if (cs === 'door knock') touch = 'door';
+  else if (cs === 'mail sent' || cs === 'letter sent') touch = 'mail';
+  else if (cs || updates.notes !== undefined) touch = 'call';
+  else return; // follow-up date only: not an activity
+  var disposition = touch === 'text' ? 'text'
+    : (touch === 'call' ? String(updates.lead_status || cs || 'called').toLowerCase() : cs);
+  var oldNotes = r.col.notes ? r.vals[r.col.notes - 1] : '';
+  var phone = String(req.dialed || updates.best_phone_number ||
+    (r.col.best_phone_number ? r.vals[r.col.best_phone_number - 1] : '') || '').replace(/\D/g, '');
+  var leadId = r.col.lead_id ? String(r.vals[r.col.lead_id - 1] || '').trim() : String(req.lead_id || '');
+  if (!leadId) return;
+  var q = SpreadsheetApp.openById(SHEET_ID).getSheetByName(ESPO_QUEUE_TAB);
+  if (!q) return; // setup() not run yet
+  var job = {
+    job_id: Utilities.getUuid(), lead_id: leadId, agent: user.n, disposition: disposition,
+    note: newNoteText_(oldNotes, updates.notes), touch: touch, phone: phone, ts: now
+  };
+  q.appendRow([now, req.sheet, r.row, leadId, JSON.stringify(job), 0, '']);
+}
+
+function espoFetch_(cfg, method, path, body) {
+  var opts = {
+    method: method, muteHttpExceptions: true, contentType: 'application/json',
+    headers: { 'X-Api-Key': cfg.key, Accept: 'application/json' }
+  };
+  if (body) opts.payload = JSON.stringify(body);
+  var res = UrlFetchApp.fetch(cfg.url + '/api/v1/' + path, opts);
+  var code = res.getResponseCode();
+  var text = res.getContentText();
+  if (code < 200 || code >= 300) throw new Error('espo ' + method + ' ' + path.split('?')[0] + ' ' + code + ': ' + String(text || '').slice(0, 200));
+  return text ? JSON.parse(text) : {};
+}
+
+// Finds the Espo Lead id by the Sheet lead_id (Espo field cLeadId). Read only.
+function espoFindLead_(cfg, leadId) {
+  var q = [
+    ['where[0][type]', 'equals'], ['where[0][attribute]', 'cLeadId'],
+    ['where[0][value]', leadId], ['select', 'id,cLeadId'], ['maxSize', '5']
+  ].map(function (kv) { return encodeURIComponent(kv[0]) + '=' + encodeURIComponent(kv[1]); }).join('&');
+  var res = espoFetch_(cfg, 'get', 'Lead?' + q);
+  var list = (res && res.list) || [];
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i].cLeadId).trim() === String(leadId).trim() && list[i].id) return String(list[i].id);
+  }
+  return '';
+}
+
+function espoDate_(d) {
+  return d.toISOString().slice(0, 19).replace('T', ' '); // Espo stores UTC "YYYY-MM-DD HH:MM:SS"
+}
+
+// Sends one job. Returns the Espo record it made.
+function espoSend_(cfg, job, espoLeadId, espoUserId) {
+  var label = ESPO_LABELS[job.disposition] || job.disposition || 'Called';
+  var name = label + ' - ' + job.agent;
+  var lines = [];
+  if (job.note) lines.push(job.note);
+  if (job.phone) lines.push((job.touch === 'text' ? 'Texted ' : 'Dialed ') + job.phone);
+  var text = lines.join('\n');
+  if (job.touch === 'door' || job.touch === 'mail') {
+    return espoFetch_(cfg, 'post', 'Note', {
+      type: 'Post', parentType: 'Lead', parentId: espoLeadId, post: name + (text ? '\n' + text : '')
+    });
+  }
+  var start = new Date(job.ts);
+  if (isNaN(start.getTime())) start = new Date();
+  var call = {
+    name: name, direction: 'Outbound',
+    status: ESPO_HELD.indexOf(job.disposition) !== -1 ? 'Held' : 'Not Held',
+    dateStart: espoDate_(start), dateEnd: espoDate_(new Date(start.getTime() + 60000)),
+    description: text, parentType: 'Lead', parentId: espoLeadId
+  };
+  if (espoUserId) call.assignedUserId = espoUserId;
+  return espoFetch_(cfg, 'post', 'Call', call);
+}
+
+function espoUserIds_() {
+  var rows = agentsSheet_().getDataRange().getValues();
+  var idx = rows.length ? rows[0].map(String).indexOf('espo_user_id') : -1;
+  var out = {};
+  if (idx === -1) return out;
+  for (var i = 1; i < rows.length; i++) {
+    var id = String(rows[i][idx] || '').trim();
+    if (id) out[String(rows[i][1]).trim()] = id;
+  }
+  return out;
+}
+
+// Reads espo_lead_id for a lead, checking the row still holds that lead_id.
+function espoLeadCell_(ss, sheetName, row, leadId) {
+  if (LEAD_TABS.indexOf(sheetName) === -1) return null;
+  var sh = ss.getSheetByName(sheetName);
+  if (!sh) return null;
+  var headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+  var idCol = headers.indexOf('lead_id') + 1, espoCol = headers.indexOf('espo_lead_id') + 1;
+  if (!idCol || !espoCol) return null;
+  row = Number(row);
+  if (!(row >= 2 && row <= sh.getLastRow() &&
+        String(sh.getRange(row, idCol).getValues()[0][0]).trim() === String(leadId).trim())) {
+    var ids = sh.getRange(1, idCol, sh.getLastRow(), 1).getValues();
+    row = 0;
+    for (var i = 1; i < ids.length; i++) if (String(ids[i][0]).trim() === String(leadId).trim()) { row = i + 1; break; }
+    if (!row) return null;
+  }
+  return { sh: sh, row: row, col: espoCol, value: String(sh.getRange(row, espoCol).getValues()[0][0] || '').trim() };
+}
+
+// Trigger target (Apps Script triggers cannot call names ending in "_").
+function processEspoQueue() { return processEspoQueue_(); }
+
+// Works the queue. Network calls happen outside the script lock so agent saves
+// never wait on Espo; queue rows are only changed under the lock.
+function processEspoQueue_() {
+  var cfg = espoConfig_();
+  if (!cfg) return { ok: true, skipped: 'espo_off' };
+  var cache = CacheService.getScriptCache();
+  if (cache.get('espo_running')) return { ok: true, skipped: 'already_running' };
+  cache.put('espo_running', '1', 360);
+  try {
+    var ss = SpreadsheetApp.openById(SHEET_ID);
+    var q = ss.getSheetByName(ESPO_QUEUE_TAB);
+    if (!q || q.getLastRow() < 2) return { ok: true, sent: 0 };
+    var rows = q.getDataRange().getValues();
+    var users = espoUserIds_();
+    var known = {}; // lead_id -> Espo Lead id, for this run
+    var results = []; // { job_id, done, error, notFoundGiveUp }
+    var started = Date.now();
+    for (var i = 1; i < rows.length; i++) {
+      if (Date.now() - started > ESPO_RUN_BUDGET_MS) break;
+      if (Number(rows[i][5] || 0) >= ESPO_MAX_ATTEMPTS) continue;
+      var job;
+      try { job = JSON.parse(rows[i][4]); } catch (e) { continue; }
+      if (!job || !job.job_id) continue;
+      // Already sent on an earlier run whose queue cleanup did not finish: just delete it.
+      if (cache.get('espo_sent_' + job.job_id)) { results.push({ job_id: job.job_id, done: true }); continue; }
+      try {
+        var lid = String(job.lead_id).trim();
+        var espoId = known[lid];
+        if (!espoId) {
+          var cell = espoLeadCell_(ss, rows[i][1], rows[i][2], lid);
+          espoId = cell && cell.value;
+          if (!espoId) {
+            espoId = espoFindLead_(cfg, lid);
+            if (espoId && cell) results.push({ save: cell, value: espoId });
+          }
+        }
+        if (!espoId) {
+          var age = Date.now() - new Date(rows[i][0]).getTime();
+          results.push({ job_id: job.job_id, waiting: true, giveUp: age > ESPO_NOT_FOUND_HOURS * 3600000 });
+          continue;
+        }
+        known[lid] = espoId;
+        espoSend_(cfg, job, espoId, users[job.agent] || '');
+        cache.put('espo_sent_' + job.job_id, '1', 21600);
+        results.push({ job_id: job.job_id, done: true });
+      } catch (err) {
+        results.push({ job_id: job.job_id, error: String(err && err.message || err).slice(0, 300) });
+      }
+    }
+    var sent = 0;
+    withLock_(function () {
+      results.forEach(function (x) { if (x.save) x.save.sh.getRange(x.save.row, x.save.col).setValue(x.value); });
+      var cur = q.getDataRange().getValues();
+      var byId = {};
+      results.forEach(function (x) { if (x.job_id) byId[x.job_id] = x; });
+      for (var j = cur.length - 1; j >= 1; j--) {
+        var id;
+        try { id = JSON.parse(cur[j][4]).job_id; } catch (e) { continue; }
+        var x = byId[id];
+        if (!x) continue;
+        if (x.done) { q.deleteRow(j + 1); sent++; continue; }
+        if (x.waiting) {
+          q.getRange(j + 1, 7).setValue(x.giveUp ? 'Lead not in Espo after ' + ESPO_NOT_FOUND_HOURS + 'h' : 'Lead not in Espo yet');
+          if (x.giveUp) q.getRange(j + 1, 6).setValue(ESPO_MAX_ATTEMPTS);
+          continue;
+        }
+        q.getRange(j + 1, 6).setValue(Number(cur[j][5] || 0) + 1);
+        q.getRange(j + 1, 7).setValue(x.error);
+      }
+      return { ok: true };
+    });
+    return { ok: true, sent: sent };
+  } finally {
+    cache.remove('espo_running');
+  }
+}
+
+// Admin: queue length and the 5 most recent errors.
+function espoStatus_() {
+  var q = SpreadsheetApp.openById(SHEET_ID).getSheetByName(ESPO_QUEUE_TAB);
+  var rows = q ? q.getDataRange().getValues() : [];
+  var waiting = 0, failed = 0, errors = [];
+  for (var i = 1; i < rows.length; i++) {
+    if (!rows[i][4]) continue;
+    if (Number(rows[i][5] || 0) >= ESPO_MAX_ATTEMPTS) failed++; else waiting++;
+    if (rows[i][6]) errors.push({ queued_at: rows[i][0] instanceof Date ? rows[i][0].toISOString() : String(rows[i][0]),
+      lead_id: String(rows[i][3]), attempts: Number(rows[i][5] || 0), error: String(rows[i][6]) });
+  }
+  errors.sort(function (a, b) { return a.queued_at < b.queued_at ? 1 : a.queued_at > b.queued_at ? -1 : 0; });
+  return { ok: true, enabled: !!espoConfig_(), waiting: waiting, failed: failed, errors: errors.slice(0, 5) };
 }
 
 // ───────────────────────── missed follow-up sweep ─────────────────────────
