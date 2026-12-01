@@ -139,6 +139,15 @@ body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: v
 .detail { display: none; position: fixed; inset: 0; background: var(--bg); z-index: 200; overflow-y: auto; padding-bottom: 100px; }
 .detail.open { display: block; }
 .detail-header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 12px 16px; position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 10px; }
+.nav-btn { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; color: var(--text); font-size: 13px; font-weight: 700; cursor: pointer; }
+.nav-btn:disabled { opacity: 0.35; cursor: default; }
+.next-lead-big { display: block; width: 100%; margin: 16px 0 0; padding: 16px; border: none; border-radius: 14px; background: #2D6BFF; color: #fff; font-size: 16px; font-weight: 800; cursor: pointer; }
+.zip-chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; -webkit-overflow-scrolling: touch; }
+.zip-chips:empty { display: none; }
+.zip-chip { flex-shrink: 0; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 5px 10px; color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.zip-chip.on { background: #2D6BFF; border-color: #2D6BFF; color: #fff; }
+.zip-chip small { opacity: 0.7; font-weight: 600; margin-left: 3px; }
+.claimed-tag { font-size: 11px; color: #30D158; border: 1px solid #30D158; border-radius: 6px; padding: 1px 6px; }
 .back-btn { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; color: var(--text); font-size: 14px; font-weight: 700; cursor: pointer; }
 .detail-body { padding: 16px; }
 .detail-name { font-size: 26px; font-weight: 900; letter-spacing: -0.5px; margin-bottom: 4px; }
@@ -393,7 +402,7 @@ textarea.field-input { min-height: 110px; resize: none; line-height: 1.6; }
     <div class="source-picker" id="sourcePicker"></div>
     <div class="source-picker" id="ownerPicker"></div>
     <div class="search-row">
-      <input class="search-input" id="searchInput" placeholder="Search name, address, zip..." oninput="renderList()">
+      <input class="search-input" id="searchInput" placeholder="Search name, address, zip..." oninput="renderList();saveView()">
       <button class="lookup-btn" onclick="openLookup()">📞 Lookup</button>
     </div>
     <div class="filter-row" style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
@@ -401,6 +410,7 @@ textarea.field-input { min-height: 110px; resize: none; line-height: 1.6; }
       <button id="freshBtn" onclick="toggleHideOld()" title="Hide leads older than 30 days that have never been worked" style="background:var(--accent);border:1px solid var(--border);border-radius:20px;padding:6px 12px;color:#fff;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0">🕐 Fresh 30d</button>
       <button id="sortBtn" onclick="toggleSaleSort()" style="background:var(--card);border:1px solid var(--border);border-radius:20px;padding:6px 12px;color:var(--muted);font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0">🔨 Sale Date</button>
     </div>
+    <div class="zip-chips" id="zipChips"></div>
     <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
   </div>
   <div class="list">
@@ -434,7 +444,9 @@ textarea.field-input { min-height: 110px; resize: none; line-height: 1.6; }
 <div class="detail" id="detailView">
   <div class="detail-header">
     <button class="back-btn" onclick="closeDetail()">← Back</button>
-    <div style="font-size:14px;color:var(--muted)" id="detailNav"></div>
+    <div style="font-size:14px;color:var(--muted);flex:1" id="detailNav"></div>
+    <button class="nav-btn" id="prevLeadBtn" onclick="stepLead(-1)">‹ Prev</button>
+    <button class="nav-btn" id="nextLeadBtn" onclick="stepLead(1)">Next ›</button>
   </div>
   <div class="owner-bar" id="ownerBar"></div>
   <div class="detail-body" id="detailBody"></div>
@@ -843,137 +855,47 @@ var tmplPhone = '';
 //               address, written {PROPERTY_ADDRESS} in the copy doc) at selection time.
 var TEMPLATES = [
   {
-    category: 'Notice of Sale',
+    category: "First Touch, Lis Pendens",
     messages: [
-      {
-        id: 'nos_initial',
-        label: 'Step 1 · Initial Outreach',
-        image_url: '/assets/sms/notice_of_sale_infographic.png',
-        body: 'Hi, this is {agent_name} with {company_name}. I noticed a Notice of Sale has been filed for {address}, and an auction date has been scheduled. Since the foreclosure process began, interest, late charges, attorney fees, court costs, and other expenses may have continued to accumulate. As those costs increase, they can reduce any remaining equity in the property. A Notice of Sale means the lender is preparing to sell the property at a public auction. Depending on your situation, there may still be options available before the sale takes place, but time becomes more limited as the auction date approaches. Are you aware of the scheduled sale date? If you\'d like to discuss your situation or better understand your options, please give me a call.'
-      },
-      {
-        id: 'nos_initial_short',
-        label: 'Step 1 · Initial (short)',
-        image_url: '/assets/sms/notice_of_sale_infographic.png',
-        body: 'Hi, this is {agent_name} with {company_name}. I noticed a Notice of Sale was filed for {address}, and it looks like an auction date has been scheduled. Are you aware of the sale date? There may still be options before the auction, but time is limited. Give me a call when you have a chance, and I\'d be happy to discuss your situation.'
-      }
+      { id: "lp_first_a", label: "Owner check", image_url: null, body: "Hi, this is {agent_name} with {company_name}. Are you the owner of {address}? I had a quick question about the property. Reply STOP to opt out." },
+      { id: "lp_first_b", label: "Right number?", image_url: null, body: "Hi, {agent_name} here, a local agent with {company_name}. Is this the right number for the owner of {address}? Reply STOP to opt out." }
     ]
   },
   {
-    category: 'Lis Pendens',
+    category: "First Touch, Notice of Sale",
     messages: [
-      {
-        id: 'lp_initial_short',
-        label: 'Step 1 · Initial Outreach',
-        image_url: '/assets/sms/lis_pendens_vs_notice_of_sale.png',
-        body: 'Hi, this is {agent_name} with {company_name}. I noticed a Lis Pendens was filed regarding {address}, and I wanted to reach out. If you have a few minutes, could you give me a call? I\'d be happy to explain what it means and discuss what options may still be available.'
-      },
-      {
-        id: 'lp_initial_vshort',
-        label: 'Step 1 · Initial (shorter)',
-        image_url: '/assets/sms/lis_pendens_vs_notice_of_sale.png',
-        body: 'Hi, this is {agent_name} with {company_name}. I wanted to reach out regarding {address}. If you recently received notice of a Lis Pendens, I\'d be happy to answer any questions and explain what it means. When you have a chance, please give me a call.'
-      },
-      {
-        id: 'lp_missed_call',
-        label: 'Step 2 · Missed Call',
-        image_url: null,
-        body: 'I just tried calling regarding {address}. When you have a moment, could you please give me a call back? This is {agent_name} with {company_name}. My direct number is this one. I look forward to speaking with you.'
-      },
-      {
-        id: 'lp_voicemail_followup',
-        label: 'Step 2 · Voicemail Follow-Up',
-        image_url: null,
-        body: 'Hi, this is {agent_name} with {company_name}. I just left you a voicemail regarding {address}. No rush, but when you have a chance, I\'d appreciate a call back. If texting is easier, you\'re welcome to reply here as well.'
-      },
-      {
-        id: 'lp_educational',
-        label: 'Step 3 · Educational',
-        image_url: '/assets/sms/lis_pendens_infographic.png',
-        body: 'Hi, this is {agent_name} with {company_name}. I work with homeowners throughout the area who are dealing with foreclosure situations. I recently became aware that a Lis Pendens was filed regarding {address}, and I wanted to make sure you understand what that means and what options may still be available. A Lis Pendens is the beginning of the foreclosure process, not the end. Depending on your situation, there may still be time to explore different paths before the process moves further. If you\'d like to talk through your situation or simply have questions, feel free to call or text me anytime.'
-      },
-      {
-        id: 'lp_educational_urgent',
-        label: 'Step 3 · Educational (urgent)',
-        image_url: null,
-        body: 'Hi, this is {agent_name} with {company_name}. I wanted to reach out because a Lis Pendens was recently filed for {address}. Many homeowners aren\'t aware that a Lis Pendens is only the beginning of the foreclosure process. Taking action early often provides more options than waiting until later in the process. If you\'d like to discuss your situation or simply understand your options, give me a call or send me a text anytime.'
-      },
-      {
-        id: 'lp_post_call',
-        label: 'Step 4 · Post-Call',
-        image_url: '/assets/sms/business_card.png',
-        body: 'It was great speaking with you today. This is {agent_name} with {company_name}. This is my direct number, so feel free to save it and call or text anytime if questions come up. I\'m here to help however I can.'
-      },
-      {
-        id: 'lp_numbers_a',
-        label: 'Step 5 · Numbers (A)',
-        image_url: '/assets/sms/lis_pendens_infographic.png',
-        body: 'Hi, this is {agent_name} with {company_name}. I noticed a Lis Pendens was filed regarding {address}, so I wanted to reach out. One of the first things I recommend is finding out two important numbers: the amount needed to bring the loan current (reinstatement), and the amount needed to pay the loan off in full (payoff). Those numbers help determine what options may be available and how much time there may be to work with. If you\'d like to discuss your situation, give me a call. I\'m happy to help.'
-      },
-      {
-        id: 'lp_numbers_b',
-        label: 'Step 5 · Numbers (B)',
-        image_url: '/assets/sms/business_card.png',
-        body: 'Hi, this is {agent_name} with {company_name}. If you\'ve recently received a Lis Pendens for {address}, don\'t panic, but don\'t ignore it either. One of the first steps is requesting a reinstatement quote and a payoff statement from your lender. Those figures often become the foundation for evaluating your available options. If you have questions or would like help understanding the process, feel free to call or text me anytime.'
-      },
-      {
-        id: 'lp_numbers_c',
-        label: 'Step 5 · Numbers (C)',
-        image_url: '/assets/sms/lis_pendens_infographic.png',
-        body: 'Hi, this is {agent_name} with {company_name}. A Lis Pendens doesn\'t necessarily mean you\'ve run out of options. The sooner you know what it takes to bring the loan current, and what it takes to satisfy the loan in full, the easier it becomes to evaluate possible solutions before the foreclosure process moves further. If you\'d like to talk through your situation, please give me a call.'
-      },
-      {
-        id: 'lp_checkin_week1',
-        label: 'Step 6 · Week-1 Check-In',
-        image_url: null,
-        body: 'Just checking in to see how things are going with {address}. If any questions have come up, feel free to call or text anytime. — {agent_name}, {company_name}'
-      }
+      { id: "nos_first_a", label: "Sale date", image_url: null, body: "Hi, this is {agent_name} with {company_name}. Do you know the sale date set for {address}? There may still be options. Reply STOP to opt out." },
+      { id: "nos_first_b", label: "Owner check", image_url: null, body: "Hi, {agent_name} with {company_name}. Is this the owner of {address}? Want to make sure you know about the sale date. Reply STOP to opt out." }
     ]
   },
   {
-    category: 'Probate',
+    category: "After a Voicemail",
     messages: [
-      {
-        id: 'probate_1',
-        label: 'Probate 1',
-        image_url: null,
-        body: 'Hi, this is {agent_name} with {company_name}. If the property is part of an estate, we can help you identify which documents are needed to understand next steps.'
-      },
-      {
-        id: 'probate_2',
-        label: 'Probate 2',
-        image_url: null,
-        body: 'For probate property, the key question is who has authority to act for the estate.'
-      },
-      {
-        id: 'probate_3',
-        label: 'Probate 3',
-        image_url: null,
-        body: 'Do you have letters of office, a will, or any probate court paperwork for the property?'
-      }
+      { id: "vm_a", label: "Text or call?", image_url: null, body: "Hi, {agent_name} again. Just left you a voicemail about {address}. Is a text or a call better for you?" },
+      { id: "vm_b", label: "Good time?", image_url: null, body: "{agent_name} here. Tried calling about {address}. When is a good time to talk for 5 minutes?" }
     ]
   },
   {
-    category: 'Short Sale',
+    category: "In the Neighborhood",
     messages: [
-      {
-        id: 'short_sale_1',
-        label: 'Short Sale 1',
-        image_url: null,
-        body: 'Hi, this is {agent_name} with {company_name}. A short sale may be possible when the mortgage balance is higher than the sale price, but lender approval is required.'
-      },
-      {
-        id: 'short_sale_2',
-        label: 'Short Sale 2',
-        image_url: null,
-        body: 'Do you know the current loan balance and estimated property value? Those are key short sale details.'
-      },
-      {
-        id: 'short_sale_3',
-        label: 'Short Sale 3',
-        image_url: null,
-        body: 'If there is a foreclosure case, the court timeline matters for any short sale plan.'
-      }
+      { id: "near_a", label: "I'm nearby", image_url: null, body: "Hi, {agent_name} with {company_name}. I'm near {address} right now. OK if I stop by for 5 minutes?" },
+      { id: "knock_missed", label: "Missed you", image_url: null, body: "Hi, {agent_name} here. I stopped by {address} today and missed you. When is a good time to swing back?" }
+    ]
+  },
+  {
+    category: "Follow Up",
+    messages: [
+      { id: "fu_options", label: "Options", image_url: null, body: "Hi, {agent_name}. There are a few ways to handle {address}: catch up, sell, or get legal help. Want me to walk you through them?" },
+      { id: "fu_guide", label: "1 page guide", image_url: "/assets/sms/lis_pendens_infographic.png", body: "Here's a 1 page guide on what the filing means for {address}. Any questions I can answer? {agent_name}" },
+      { id: "fu_attorney", label: "Attorney referral", image_url: null, body: "If keeping {address} is the goal, I work with a foreclosure defense attorney. Want me to connect you? {agent_name}" },
+      { id: "fu_card", label: "My card", image_url: "/assets/sms/business_card.png", body: "Here's my card so you have my info for {address}. Text me anytime with questions. {agent_name}" }
+    ]
+  },
+  {
+    category: "Close the Loop",
+    messages: [
+      { id: "close_a", label: "Keep or close?", image_url: null, body: "Hi, {agent_name}. Should I keep checking in about {address}, or close out your file?" },
+      { id: "close_b", label: "Last text", image_url: null, body: "Haven't heard back about {address}, so this is my last text. If anything changes, save this number. {agent_name}" }
     ]
   }
 ];
@@ -1028,6 +950,7 @@ function toggleHideOld() {
     b.style.color = hideOld ? '#fff' : 'var(--muted)';
   }
   renderList();
+  saveView();
 }
 // ───────── Follow-ups ─────────
 // Every disposition sets the next follow-up date automatically. Agents can
@@ -1301,16 +1224,105 @@ function loadLeads() {
       if (pickDueTab) { pickDueTab = false; if (dueCount() > 0) activeTab = 'due'; }
       renderTabs();
       renderList();
+      applyPendingRestore();
       loadFollowUpTimes();
       loadDripQueue();
     })
     .catch(function(err) {
+      pendingRestore = null;
       if (err && err.message === 'login_required') return;
       showError((err && err.message) || 'Failed to load leads.');
     });
 }
 
 // ───────── Multi-user: login, ownership, API ─────────
+
+// ───────── Sticky view: filters survive reloads (iOS reloads after a call) ─────────
+var ZIP_SEL = [];          // selected zips; empty = all zips
+var VISIBLE_ROWS = [];     // rows in the list as shown, in order (drives Prev/Next)
+var CLAIMED_HERE = {};     // source|row claimed in this session from the Pool view
+var pendingRestore = null; // { openLeadRow, listScrollTop } applied after leads load
+var VIEW_TTL_MS = 12 * 3600 * 1000;
+var restoring = false;      // true while a saved view is being applied
+
+function viewKey() { return SESSION ? 'dlta_view_' + SESSION.name : ''; }
+
+function saveView() {
+  // Never save while a restore is pending, or a half-loaded page would wipe the saved lead.
+  if (!SESSION || restoring || pendingRestore) return;
+  try {
+    localStorage.setItem(viewKey(), JSON.stringify({
+      at: Date.now(), source: currentSource, ownerView: ownerView, activeTab: activeTab,
+      search: document.getElementById('searchInput').value, zips: ZIP_SEL,
+      hideOld: hideOld, sortMode: sortMode, openLeadRow: currentId,
+      listScrollTop: window.scrollY || 0
+    }));
+  } catch (e) {}
+}
+
+// Returns true when a saved view was applied.
+function restoreView() {
+  var v = null;
+  try { v = JSON.parse(localStorage.getItem(viewKey()) || 'null'); } catch (e) {}
+  if (!v || !v.at || Date.now() - v.at > VIEW_TTL_MS) return false;
+  restoring = true;
+  for (var i = 0; i < SOURCES.length; i++) if (SOURCES[i].id === v.source) currentSource = v.source;
+  if (v.ownerView === 'mine' || v.ownerView === 'pool' || (v.ownerView === 'all' && SESSION.role === 'admin')) ownerView = v.ownerView;
+  if (v.activeTab) activeTab = v.activeTab;
+  document.getElementById('searchInput').value = v.search || '';
+  ZIP_SEL = Array.isArray(v.zips) ? v.zips : [];
+  if (typeof v.hideOld === 'boolean' && v.hideOld !== hideOld) toggleHideOld();
+  if (v.sortMode && v.sortMode !== sortMode) toggleSaleSort();
+  restoring = false;
+  pendingRestore = { openLeadRow: v.openLeadRow || null, listScrollTop: v.listScrollTop || 0 };
+  return true;
+}
+
+function applyPendingRestore() {
+  if (!pendingRestore) return;
+  var pr = pendingRestore; pendingRestore = null;
+  if (pr.openLeadRow && VISIBLE_ROWS.indexOf(pr.openLeadRow) !== -1) { openDetail(pr.openLeadRow); return; }
+  if (pr.listScrollTop) window.scrollTo(0, pr.listScrollTop);
+}
+
+function toggleZip(z) {
+  var i = ZIP_SEL.indexOf(z);
+  if (i === -1) ZIP_SEL.push(z); else ZIP_SEL.splice(i, 1);
+  renderList(); saveView();
+}
+function clearZips() { ZIP_SEL = []; renderList(); saveView(); }
+
+function renderZipChips() {
+  var counts = {};
+  for (var i = 0; i < leads.length; i++) {
+    if (!ownerMatches(leads[i])) continue;
+    var z = String(leads[i].zip || '').slice(0, 5);
+    if (z) counts[z] = (counts[z] || 0) + 1;
+  }
+  var zips = Object.keys(counts).sort(function(a, b) { return counts[b] - counts[a] || (a < b ? -1 : 1); });
+  for (var j = 0; j < ZIP_SEL.length; j++) if (!counts[ZIP_SEL[j]]) { zips.unshift(ZIP_SEL[j]); counts[ZIP_SEL[j]] = 0; }
+  if (zips.length < 2 && !ZIP_SEL.length) { document.getElementById('zipChips').innerHTML = ''; return; }
+  var html = ZIP_SEL.length ? '<button class="zip-chip" onclick="clearZips()">✕ Clear</button>' : '';
+  for (var k = 0; k < zips.length; k++) {
+    html += '<button class="zip-chip' + (ZIP_SEL.indexOf(zips[k]) !== -1 ? ' on' : '') + '" onclick="toggleZip(\'' + zips[k] + '\')">' + zips[k] + '<small>' + counts[zips[k]] + '</small></button>';
+  }
+  document.getElementById('zipChips').innerHTML = html;
+}
+
+function stepLead(dir) {
+  var i = VISIBLE_ROWS.indexOf(currentId);
+  if (i === -1) return;
+  var next = VISIBLE_ROWS[i + dir];
+  if (next) openDetail(next);
+}
+
+window.addEventListener('pagehide', saveView);
+document.addEventListener('visibilitychange', function() { if (document.visibilityState === 'hidden') saveView(); });
+var _scrollSaveT = null;
+window.addEventListener('scroll', function() {
+  if (currentId) return;
+  clearTimeout(_scrollSaveT); _scrollSaveT = setTimeout(saveView, 400);
+});
 
 var SESSION = null;   // { token, name, role }
 var ownerView = 'mine';
@@ -1393,7 +1405,11 @@ function doLogin() {
 
 function startApp() {
   ownerView = 'mine';
-  pickDueTab = true;
+  activeTab = 'all';
+  ZIP_SEL = [];
+  // A saved view (same agent, last 12 hours) wins; otherwise a fresh login
+  // lands on My Leads and jumps to Due when anything is due.
+  pickDueTab = !restoreView();
   if (!AGENT_LIST.length) api('agents').then(function(r) { AGENT_LIST = (r && r.agents) || []; });
   renderWhoami();
   loadCrmSync();
@@ -1433,11 +1449,11 @@ function renderOwnerPicker() {
   document.getElementById('ownerPicker').innerHTML = html;
 }
 
-function setOwnerView(v) { ownerView = v; renderOwnerPicker(); renderList(); }
+function setOwnerView(v) { ownerView = v; CLAIMED_HERE = {}; renderOwnerPicker(); renderList(); saveView(); }
 
 function ownerMatches(l) {
   if (ownerView === 'mine') return l.assignedTo === SESSION.name;
-  if (ownerView === 'pool') return !l.assignedTo;
+  if (ownerView === 'pool') return !l.assignedTo || !!CLAIMED_HERE[currentSource + '|' + l.row];
   return true;
 }
 
@@ -1445,9 +1461,15 @@ function claimLead() {
   var l = getLead(currentId);
   if (!l) return;
   api('claim', { sheet: currentSource, row: l.row, lead_id: l.leadId }).then(function(res) {
-    if (res.ok) { l.assignedTo = res.assigned_to; renderDetail(); renderList(); loadDripQueue(); toast('Claimed. The drip has started for this lead.'); return; }
+    if (res.ok) { markClaimedHere(l, res.assigned_to); l.assignedTo = res.assigned_to; renderDetail(); renderList(); loadDripQueue(); toast('Claimed. The drip has started for this lead.'); return; }
     handleOwnershipError(res);
   });
+}
+
+// Working a pool lead claims it. Keep it in the Pool list for this session so
+// the agent's place in the list (and Next lead) does not jump.
+function markClaimedHere(l, to) {
+  if (ownerView === 'pool' && !l.assignedTo && to && SESSION && to === SESSION.name) CLAIMED_HERE[currentSource + '|' + l.row] = true;
 }
 
 function assignLead(to) {
@@ -1497,7 +1519,7 @@ function saveToSheet(row, updates) {
     .then(function(res) {
       if (res.ok) {
         loadCrmSync();
-        if (l && l.assignedTo !== res.assigned_to) { l.assignedTo = res.assigned_to; renderList(); loadDripQueue(); }
+        if (l && l.assignedTo !== res.assigned_to) { markClaimedHere(l, res.assigned_to); l.assignedTo = res.assigned_to; renderList(); loadDripQueue(); }
         if (currentId === row) renderOwnerBar();
         return;
       }
@@ -1527,7 +1549,7 @@ function renderTabs() {
   document.getElementById('tabBar').innerHTML = html;
 }
 
-function setTab(key) { activeTab = key; renderTabs(); renderList(); }
+function setTab(key) { activeTab = key; renderTabs(); renderList(); saveView(); }
 
 function renderSourcePicker() {
   var html = '';
@@ -1548,7 +1570,10 @@ function setSource(id) {
   currentId = null;
   closeDetail();
   activeTab = 'all';
+  ZIP_SEL = [];
+  CLAIMED_HERE = {};
   renderSourcePicker();
+  saveView();
   // loadLeads() reads currentSource; all writes now also carry currentSource.
   loadLeads();
 }
@@ -1558,6 +1583,7 @@ function toggleSaleSort() {
   renderList();
   var btn = document.getElementById('sortBtn');
   if (btn) btn.style.background = sortMode === 'saledate' ? 'var(--red)' : 'var(--card)';
+  saveView();
 }
 
 function renderList() {
@@ -1567,6 +1593,7 @@ function renderList() {
   for (var i = 0; i < leads.length; i++) {
     var l = leads[i];
     if (!ownerMatches(l)) continue;
+    if (ZIP_SEL.length && ZIP_SEL.indexOf(String(l.zip || '').slice(0, 5)) === -1) continue;
     if (hideOld && !q && isStale(l)) continue;
     if (activeTab === 'nos' && l.leadCategory !== 'NOS') continue;
     if (activeTab === 'lp' && l.leadCategory !== 'LP') continue;
@@ -1617,6 +1644,8 @@ function renderList() {
       return parseDate(a.saleDate) - parseDate(b.saleDate);
     });
   }
+  VISIBLE_ROWS = filtered.map(function(x) { return x.row; });
+  renderZipChips();
   renderDripBanner();
   document.getElementById('countLabel').textContent = filtered.length + ' lead' + (filtered.length !== 1 ? 's' : '');
   if (!filtered.length) {
@@ -1649,6 +1678,7 @@ function renderList() {
     }
     var textTag = l.textSent ? '<span class="text-sent-tag">💬 Texted</span>' : '';
     if (ownerView === 'all' && l.assignedTo) textTag += '<span class="owner-tag">' + l.assignedTo + '</span>';
+    if (CLAIMED_HERE[currentSource + '|' + l.row]) textTag += '<span class="claimed-tag">Claimed by you</span>';
     var dimmed = l.status === 'notinterested' || l.status === 'dnc';
     html += '<div class="lead-card ' + (dimmed ? 'dimmed' : '') + '" onclick="openDetail(' + l.row + ')">';
     html += '<div class="lead-name"><div class="dot ' + (DOT[l.status] || 'dot-new') + '"></div>' + l.name + '</div>';
@@ -1668,17 +1698,20 @@ function openDetail(row) {
   currentId = row;
   var l = getLead(row);
   if (!l) return;
-  var idx = 0;
-  for (var i = 0; i < leads.length; i++) { if (leads[i].row === row) { idx = i; break; } }
-  document.getElementById('detailNav').textContent = (idx + 1) + ' of ' + leads.length;
+  var idx = VISIBLE_ROWS.indexOf(row);
+  document.getElementById('detailNav').textContent = idx === -1 ? '' : (idx + 1) + ' of ' + VISIBLE_ROWS.length;
+  document.getElementById('prevLeadBtn').disabled = idx <= 0;
+  document.getElementById('nextLeadBtn').disabled = idx === -1 || idx >= VISIBLE_ROWS.length - 1;
   document.getElementById('detailView').classList.add('open');
   document.getElementById('detailView').scrollTop = 0;
   renderDetail();
+  saveView();
 }
 
 function closeDetail() {
   document.getElementById('detailView').classList.remove('open');
   currentId = null;
+  saveView();
 }
 
 function renderDetail() {
@@ -1959,7 +1992,18 @@ function doLookup() {
 
 // Show who owns the open lead (and Claim / Assign) on every detail render.
 var _renderDetailBase = renderDetail;
-renderDetail = function() { _renderDetailBase(); renderOwnerBar(); };
+renderDetail = function() {
+  _renderDetailBase(); renderOwnerBar();
+  var i = VISIBLE_ROWS.indexOf(currentId);
+  var body = document.getElementById('detailBody');
+  if (body && i !== -1 && i < VISIBLE_ROWS.length - 1) {
+    var b = document.createElement('button');
+    b.className = 'next-lead-big';
+    b.textContent = 'Next lead ›  (' + (i + 2) + ' of ' + VISIBLE_ROWS.length + ')';
+    b.onclick = function() { stepLead(1); };
+    body.appendChild(b);
+  }
+};
 
 SESSION = loadSession();
 if (SESSION) startApp(); else { renderSourcePicker(); showLogin(); }

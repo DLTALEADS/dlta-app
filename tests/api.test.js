@@ -525,4 +525,26 @@ test('espo: no code path ever POSTs or PUTs to /Lead', () => {
   assert.ok(!/UrlFetchApp\.fetch/.test(src.replace(/function espoFetch_[\s\S]*?\n}\n/, '')), 'all requests go through espoFetch_');
 });
 
+test('texts: every drip text and canned template is short and has no em dash', () => {
+  const vm = require('vm');
+  const gs = fs.readFileSync(path.join(__dirname, '..', 'apps-script', 'Code.gs'), 'utf8');
+  const box = {}; vm.createContext(box);
+  vm.runInContext(gs.slice(gs.indexOf('var DRIP_TEXTS'), gs.indexOf('var DRIP_IMAGES')), box);
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  vm.runInContext(html.slice(html.indexOf('var TEMPLATES = ['), html.indexOf('var DOT = {')), box);
+  const addr = '12345 S Westmoreland Ave Apt 2, Oak Lawn';
+  let longest = '';
+  const check = (txt) => {
+    assert.ok(!/\u2014|--/.test(txt), 'em dash or double hyphen: ' + txt);
+    assert.ok(txt.length < 200, 'too long (' + txt.length + '): ' + txt);
+    if (txt.length > longest.length) longest = txt;
+  };
+  Object.keys(box.DRIP_TEXTS).forEach(k => box.DRIP_TEXTS[k].forEach(v =>
+    check(v.replace('{agent}', 'Yaser Abdallah').replace('{address}', addr).replace(' {image}', ''))));
+  box.TEMPLATES.forEach(c => c.messages.forEach(m =>
+    check(m.body.replace('{agent_name}', 'Yaser Abdallah').replace('{company_name}', 'Delta Realty Corp').replace('{address}', addr))));
+  assert.ok(box.DRIP_TEXTS.intro.every(v => /Reply STOP/.test(v)), 'first drip text carries opt out');
+  console.log('    longest (' + longest.length + '): ' + longest);
+});
+
 console.log('\n' + passed + ' tests passed');
