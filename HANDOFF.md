@@ -33,7 +33,7 @@ next is rewriting the texts with Tom and George, then Save the House (attorney r
 | index.html | The whole dialer app (single file) | live |
 | apps-script/Code.gs | DLTA Dialer API (Google Apps Script web app): login, leads, claim, save, assign, appointments, drip, daily sweep | live, deployed |
 | apps-script/SETUP.md | Setup, logins, follow-ups, drip, how to redeploy | final |
-| tests/api.test.js | 21 backend tests against a fake Sheet (`node tests/api.test.js`) | passing |
+| tests/api.test.js | 37 backend tests against a fake Sheet (`node tests/api.test.js`) | passing |
 | scripts/imac-drip-sender/dlta_drip_sender.py | iMac sender: pulls an agent's drip queue, sends via Messages | installed on iMac for Tom |
 | scripts/imac-drip-sender/install.sh | Installs the launchd job and saves the agent PIN in Keychain | used |
 | HANDOFF.md | This file | final |

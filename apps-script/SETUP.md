@@ -70,6 +70,41 @@ owns each lead.
   or Referred, or goes back to the Pool. Edit DRIP_STEPS and DRIP_TEXTS at the
   top of Code.gs to change timing or wording.
 
+## EspoCRM call log
+
+Every dialer save that is an activity (a call, a status, a note, a text, a door
+knock or mail) also logs to EspoCRM on the matching Lead. A follow-up date
+change on its own is not logged.
+
+- The save never talks to Espo. It adds one row to the "espo_queue" tab and
+  returns. `processEspoQueue` runs every 5 minutes (setup installs the
+  trigger) and sends the queue.
+- Leads belong to the n8n "DLTA Sheet → EspoCRM" workflow. This script only
+  reads them: it finds the Lead by the custom field cLeadId (the Sheet's
+  lead_id) and saves the Espo id in the espo_lead_id column so it searches
+  once per lead. It never creates or edits a Lead. If n8n has not made the
+  Lead yet, the job waits; after 24 hours it stops waiting.
+- Calls and texts become an Espo Call (Outbound; Held for Callback, Appt Set,
+  Not Interested, Listed or Referred, Not Held otherwise), named
+  "Disposition - Agent", assigned to the agent's espo_user_id when set.
+  Door knocks and mail become a Note on the Lead.
+- A failed send is retried every 5 minutes, 12 times (about an hour), then
+  left in espo_queue with its last_error so you can see what went wrong.
+- Admins see one line under their name: "CRM sync: N waiting" (plus failed,
+  if any; hover for the last errors). "CRM sync: off" means it is switched off.
+
+Settings, in Project Settings > Script Properties (never in code; this repo
+is public):
+
+| Property | Value |
+| --- | --- |
+| ESPO_URL | https://crm.dltaleads.com |
+| ESPO_API_KEY | the API key of an Espo API User (role: read Lead, create Call and Note) |
+| ESPO_SYNC_ON | 1 to run. Anything else, or a missing property, turns it all off. |
+
+Fill espo_user_id in the agents tab with each agent's Espo User id (open the
+user in Espo; the id is the last part of the URL).
+
 ## Updating the script later
 
 Deploy > Manage deployments > pencil icon > Version: New version > Deploy.
