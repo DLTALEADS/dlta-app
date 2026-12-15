@@ -2288,7 +2288,10 @@ function _setText(id, t) { var e = document.getElementById(id); if (e) e.textCon
 
 // ── tab bar ──
 var activeScreen = 'leads';
-function showTab(name) {
+// fromHistory is true when the browser's Back/Forward called us (popstate);
+// every other call adds a history entry so Back returns to the previous screen.
+function showTab(name, fromHistory) {
+  if (!fromHistory && name !== activeScreen) history.pushState({ tab: name }, '');
   activeScreen = name;
   document.getElementById('listView').style.display = (name === 'leads') ? 'block' : 'none';
   document.getElementById('activityScreen').style.display = (name === 'activity') ? 'block' : 'none';
@@ -2312,19 +2315,38 @@ function showTab(name) {
 }
 function _setNav(id, on) { var e = document.getElementById(id); if (e) e.className = 'dl-nav-btn' + (on ? ' active' : ''); }
 
-// Opens the external forms site in a new browser tab. If the browser blocks
-// the popup, fall back to the Forms screen so its "Open Forms" button is in
-// reach for a manual tap.
-function openForms() {
-  var w = window.open('https://forms.dltaleads.com', '_blank', 'noopener');
-  if (!w) showTab('forms');
+// Browser Back/Forward between in-app screens. The first screen gets a state
+// entry too, so Back from the second screen lands on it instead of nothing.
+history.replaceState({ tab: activeScreen }, '');
+window.addEventListener('popstate', function(e) {
+  var tab = e.state && e.state.tab;
+  if (!tab) return;
+  // The lead detail covers every screen, so Back closes it first and stays on
+  // the current screen (the entry we just left is put back).
+  if (currentId !== null && document.getElementById('detailView').classList.contains('open')) {
+    closeDetail();
+    history.pushState({ tab: activeScreen }, '');
+    return;
+  }
+  showTab(tab, true);
+});
+
+// Opens url in a browser tab called `name`; later taps reuse that tab instead
+// of stacking new ones. No 'noopener' and no w.opener = null: in Chromium both
+// make every tap open a new tab (the named tab can no longer be found), and
+// 'noopener' also makes window.open return null, so the blocked-popup check
+// fired every time. Both targets are DLTA's own subdomains. A null return
+// means the popup was blocked: show the fallback screen for a manual tap.
+function _openNamedTab(url, name, fallbackTab) {
+  var w = window.open(url, name);
+  if (!w) { showTab(fallbackTab); return; }
+  try { w.focus(); } catch (e) {}
 }
 
-// Opens EspoCRM in a new browser tab. Same pattern as openForms().
-function openCRM() {
-  var w = window.open(ESPO_URL, '_blank', 'noopener');
-  if (!w) showTab('crm');
-}
+// Not wired to the nav today: the Forms tab shows the in-app forms screen.
+function openForms() { _openNamedTab('https://forms.dltaleads.com', 'dlta_forms', 'forms'); }
+
+function openCRM() { _openNamedTab(ESPO_URL, 'dlta_crm', 'crm'); }
 
 // Infers load state from the data and the existing dialer DOM, without
 // changing any dialer behavior.
