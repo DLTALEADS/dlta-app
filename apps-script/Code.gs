@@ -59,13 +59,13 @@ var DRIP_TEXTS = {
   ],
   guide: [
     "{agent} with Delta Realty. Here is a 1 page guide on what the filing means for {address}. Any questions? Rather I didn't text? Just say so. {image}",
-    "Quick guide on your timeline and options for {address}. Want me to walk you through it? Rather I didn't text? Just say so. {agent} {image}"
+    "Quick guide on your timeline and options for {address}. Want me to walk you through it? If you'd rather I stop texting, just say so. {agent} {image}"
   ],
   calls: [
-    '{agent} again. Want to keep {address}? I can connect you with a foreclosure attorney. Selling? I can help there too.'
+    '{agent} again. Want to keep {address}? I can connect you with a foreclosure attorney. Selling? I can help there too. Not interested? Just say the word.'
   ],
   options: [
-    'Checking in on {address}. Want me to run your equity numbers? {agent}, Delta Realty'
+    "Checking in on {address}. Want me to run your equity numbers? If you'd prefer I stop texting, let me know. {agent}, Delta Realty"
   ],
   checkin: [
     'Hi, {agent}. Should I keep checking in about {address}, or close out your file?',

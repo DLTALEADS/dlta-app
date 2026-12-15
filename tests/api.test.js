@@ -543,8 +543,9 @@ test('texts: every drip text and canned template is short and has no em dash', (
     check(v.replace('{agent}', 'Yaser Abdallah').replace('{address}', addr).replace(' {image}', ''))));
   box.TEMPLATES.forEach(c => c.messages.forEach(m =>
     check(m.body.replace('{agent_name}', 'Yaser Abdallah').replace('{company_name}', 'Delta Realty Corp').replace('{address}', addr))));
-  assert.ok(box.DRIP_TEXTS.intro.every(v => !/Reply STOP|Rather I didn't text/.test(v)), 'first drip text is a plain heads up');
-  assert.ok(box.DRIP_TEXTS.guide.every(v => /Rather I didn't text\? Just say so\./.test(v)), 'second drip text carries the soft opt out');
+  assert.ok(box.DRIP_TEXTS.intro.every(v => !/Reply STOP|just say so|say the word|stop texting/i.test(v)), 'first drip text is a plain heads up');
+  ['guide', 'calls', 'options'].forEach(k => box.DRIP_TEXTS[k].forEach(v =>
+    assert.ok(/just say so|say the word|stop texting/i.test(v), 'follow up drip text carries a soft opt out: ' + v)));
   console.log('    longest (' + longest.length + '): ' + longest);
 });
 
