@@ -37,6 +37,25 @@ function makeEnv() {
   // Fake UrlFetchApp: records every request; env.espo decides the reply.
   const fetches = [];
   const espo = { handler: () => ({ code: 200, body: '{}' }) };
+  // Fake Maps directions: records each request; env.maps.handler decides the reply.
+  const directions = [];
+  const maps = { handler: req => ({ status: 'OK', routes: [{ waypoint_order: req.waypoints.map((w, i) => i),
+    legs: req.waypoints.concat([req.destination]).map(() => ({ distance: { value: 1000 }, duration: { value: 60 } })) }] }) };
+  const Maps = {
+    DirectionFinder: { Mode: { DRIVING: 'driving' } },
+    newDirectionFinder: () => {
+      const req = { waypoints: [] };
+      const f = {
+        setOrigin: o => { req.origin = o; return f; },
+        setDestination: d => { req.destination = d; return f; },
+        setMode: m => { req.mode = m; return f; },
+        setOptimizeWaypoints: b => { req.optimize = b; return f; },
+        addWaypoint: w => { req.waypoints.push(w); return f; },
+        getDirections: () => { directions.push(req); const r = maps.handler(req); if (r.throws) throw new Error(r.throws); return r; }
+      };
+      return f;
+    }
+  };
   const toSigned = buf => Array.from(buf).map(b => (b > 127 ? b - 256 : b));
   const ctx = {
     SpreadsheetApp: { openById: () => ss },
@@ -53,6 +72,7 @@ function makeEnv() {
       if (r.throws) throw new Error(r.throws);
       return { getResponseCode: () => r.code, getContentText: () => r.body };
     } },
+    Maps,
     Session: { getScriptTimeZone: () => 'America/Chicago' },
     console: { log: () => {} },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
@@ -81,7 +101,7 @@ function makeEnv() {
   const lead = id => { const r = headers.map(() => ''); r[0] = id; r[2] = 'Owner ' + id; r[3] = id + ' Main St'; r[12] = '708555' + String(1000 + id.length); return r; };
   makeSheet('dlta-leads-formatted', [headers, lead('L1'), lead('L2'), lead('L3')]);
   const call = req => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(req) } }).s);
-  return { ctx, tabs, call, cache, triggers, props, fetches, espo };
+  return { ctx, tabs, call, cache, triggers, props, fetches, espo, directions, maps };
 }
 
 let passed = 0;
@@ -543,8 +563,153 @@ test('texts: every drip text and canned template is short and has no em dash', (
     check(v.replace('{agent}', 'Yaser Abdallah').replace('{address}', addr).replace(' {image}', ''))));
   box.TEMPLATES.forEach(c => c.messages.forEach(m =>
     check(m.body.replace('{agent_name}', 'Yaser Abdallah').replace('{company_name}', 'Delta Realty Corp').replace('{address}', addr))));
-  assert.ok(box.DRIP_TEXTS.intro.every(v => /Reply STOP/.test(v)), 'first drip text carries opt out');
+  assert.ok(box.DRIP_TEXTS.intro.every(v => !/Reply STOP|just say so|say the word|stop texting/i.test(v)), 'first drip text is a plain heads up');
+  ['guide', 'calls', 'options'].forEach(k => box.DRIP_TEXTS[k].forEach(v =>
+    assert.ok(/just say so|say the word|stop texting/i.test(v), 'follow up drip text carries a soft opt out: ' + v)));
   console.log('    longest (' + longest.length + '): ' + longest);
+});
+
+// ───────────────────────── daily inventory ─────────────────────────
+
+function diEnv() {
+  const e = makeEnv(); e.ctx.setup();
+  const d = e.tabs[S].data;
+  // City, state and zip columns so stops get full addresses.
+  d[0][5] = 'address_city'; d[0][6] = 'address_state'; d[0][7] = 'address_zip';
+  for (let i = 1; i < d.length; i++) { d[i][5] = 'Oak Lawn'; d[i][6] = 'IL'; d[i][7] = '60453'; }
+  // L5..L30: extra pool leads (L1..L3 come from makeEnv).
+  for (let n = 5; n <= 30; n++) { const r = d[1].slice(); r[0] = 'L' + n; r[3] = n + ' Main St'; d.push(r); }
+  e.tom = e.call({ action: 'login', name: 'Tom', pin: '1111' }).token;
+  e.yaser = e.call({ action: 'login', name: 'Yaser', pin: '2222' }).token;
+  e.george = e.call({ action: 'login', name: 'George', pin: '3333' }).token;
+  e.di = () => e.tabs.daily_inventory.data.slice(1);
+  e.pick = (...rows) => rows.map(r => ({ row: r, lead_id: d[r - 1][0] }));
+  e.set = (token, rows, extra) => e.call(Object.assign({ action: 'setDailyInventory', token, sheet: S, leads: e.pick(...rows) }, extra || {}));
+  return e;
+}
+const todayIso = () => { const t = new Date(); return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0'); };
+
+test('daily inventory: setup adds the daily_inventory tab once', () => {
+  const e = diEnv();
+  assert.strictEqual(e.tabs.daily_inventory.data[0].join(','), 'di_date,agent,sheet,position,lead_row,lead_id,address,routed,leg_meters,leg_seconds,total_meters,total_seconds,start,created_at');
+  e.ctx.setup();
+  assert.strictEqual(e.tabs.daily_inventory.data.length, 1);
+});
+
+test('daily inventory: no start address keeps the order given and never calls Maps', () => {
+  const e = diEnv();
+  const r = e.set(e.tom, [4, 2, 3]);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.strictEqual(r.route, 'not_requested');
+  assert.strictEqual(e.directions.length, 0);
+  assert.deepStrictEqual(r.items.map(x => x.lead_id), ['L3', 'L1', 'L2']);
+  assert.deepStrictEqual(r.items.map(x => x.position), [1, 2, 3]);
+  assert.strictEqual(r.items[0].address, 'L3 Main St, Oak Lawn, IL 60453');
+  assert.strictEqual(r.sheet, S); assert.strictEqual(r.date, todayIso());
+  const g = e.call({ action: 'dailyInventory', token: e.tom });
+  assert.deepStrictEqual(g.items.map(x => x.row), [4, 2, 3]);
+  assert.strictEqual(e.call({ action: 'dailyInventory', token: e.yaser }).items.length, 0, 'Yaser has no inventory');
+  assert.strictEqual(e.tabs[S].data[1][45] || '', '', 'declaring does not claim pool leads');
+});
+
+test('daily inventory: a start address routes a round trip in Maps order with drive times', () => {
+  const e = diEnv();
+  e.tabs[S].data[3][3] = ''; // L3 has no street: kept, but last and unrouted
+  e.maps.handler = req => ({ status: 'OK', routes: [{ waypoint_order: [2, 0, 1],
+    legs: [{ distance: { value: 3000 }, duration: { value: 300 } }, { distance: { value: 2000 }, duration: { value: 200 } },
+      { distance: { value: 1000 }, duration: { value: 100 } }, { distance: { value: 4000 }, duration: { value: 400 } }] }] });
+  const r = e.set(e.tom, [2, 4, 5, 6], { start: '9600 S Cicero Ave, Oak Lawn, IL' });
+  assert.strictEqual(r.route, 'ok', JSON.stringify(r));
+  assert.strictEqual(e.directions.length, 1);
+  const q = e.directions[0];
+  assert.strictEqual(q.origin, '9600 S Cicero Ave, Oak Lawn, IL');
+  assert.strictEqual(q.destination, q.origin, 'round trip');
+  assert.strictEqual(q.optimize, true); assert.strictEqual(q.mode, 'driving');
+  assert.deepStrictEqual(q.waypoints, ['L1 Main St, Oak Lawn, IL 60453', '5 Main St, Oak Lawn, IL 60453', '6 Main St, Oak Lawn, IL 60453']);
+  assert.deepStrictEqual(r.items.map(x => x.lead_id), ['L6', 'L1', 'L5', 'L3']);
+  assert.deepStrictEqual(r.items.map(x => x.routed), [true, true, true, false]);
+  assert.deepStrictEqual(r.items.map(x => x.leg_meters), [3000, 2000, 1000, 0]);
+  assert.strictEqual(r.total_meters, 10000, 'includes the drive back');
+  assert.strictEqual(r.total_seconds, 1000);
+  assert.strictEqual(r.start, '9600 S Cicero Ave, Oak Lawn, IL');
+});
+
+test('daily inventory: Maps failing still saves the set in the order given', () => {
+  for (const handler of [() => ({ throws: 'Service invoked too many times' }), () => ({ status: 'ZERO_RESULTS', routes: [] }),
+    req => ({ status: 'OK', routes: [{ waypoint_order: [0, 0], legs: [] }] })]) {
+    const e = diEnv();
+    e.maps.handler = handler;
+    const r = e.set(e.tom, [3, 2], { start: 'Somewhere' });
+    assert.ok(r.ok); assert.strictEqual(r.route, 'failed');
+    assert.ok(r.route_error, 'error reported');
+    assert.deepStrictEqual(r.items.map(x => x.lead_id), ['L2', 'L1']);
+    assert.ok(r.items.every(x => !x.routed));
+  }
+});
+
+test('daily inventory: declaring again replaces today only, for that agent only', () => {
+  const e = diEnv();
+  const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
+  e.tabs.daily_inventory.appendRow([yesterday, 'Tom', S, 1, 9, 'L9', 'old', false, '', '', '', '', '', '']);
+  e.set(e.yaser, [7]);
+  e.set(e.tom, [2, 3]);
+  e.set(e.tom, [4]);
+  assert.deepStrictEqual(e.call({ action: 'dailyInventory', token: e.tom }).items.map(x => x.lead_id), ['L3']);
+  assert.deepStrictEqual(e.call({ action: 'dailyInventory', token: e.yaser }).items.map(x => x.lead_id), ['L7']);
+  assert.strictEqual(e.di().length, 3, "yesterday's row kept as history");
+});
+
+test('daily inventory: a date the Sheet stored as a Date still reads as today', () => {
+  const e = diEnv();
+  e.set(e.tom, [2, 3]);
+  e.tabs.daily_inventory.data.slice(1).forEach(r => { r[0] = new Date(); });
+  assert.strictEqual(e.call({ action: 'dailyInventory', token: e.tom }).items.length, 2);
+});
+
+test('daily inventory: someone else\'s lead, a moved row, empty or too many are refused and write nothing', () => {
+  const e = diEnv();
+  e.call({ action: 'claim', token: e.yaser, sheet: S, row: 3, lead_id: 'L2' });
+  const other = e.set(e.tom, [2, 3]);
+  assert.strictEqual(other.code, 403); assert.strictEqual(other.owner, 'Yaser');
+  const moved = e.call({ action: 'setDailyInventory', token: e.tom, sheet: S, leads: [{ row: 2, lead_id: 'L2' }] });
+  assert.strictEqual(moved.error, 'row_moved_reload');
+  assert.strictEqual(e.call({ action: 'setDailyInventory', token: e.tom, sheet: S, leads: [] }).error, 'no_leads');
+  assert.strictEqual(e.call({ action: 'setDailyInventory', token: e.tom, sheet: S, leads: [{ row: 999 }] }).error, 'no_such_row');
+  const many = e.set(e.tom, [2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.strictEqual(many.error, 'too_many_leads'); assert.strictEqual(many.max, 23);
+  assert.strictEqual(e.di().length, 0);
+  const own = e.set(e.yaser, [3, 2]);
+  assert.ok(own.ok, 'own leads and pool leads are fine');
+  const dup = e.call({ action: 'setDailyInventory', token: e.tom, sheet: S, leads: e.pick(2, 2, 4) });
+  assert.deepStrictEqual(dup.items.map(x => x.lead_id), ['L1', 'L3'], 'duplicates dropped');
+  assert.strictEqual(e.call({ action: 'setDailyInventory', token: e.tom, sheet: 'agents', leads: e.pick(2) }).ok, false);
+});
+
+test('daily inventory: admins set and read for an agent; agents only see their own', () => {
+  const e = diEnv();
+  assert.ok(e.set(e.george, [2, 4], { agent: 'Tom' }).ok);
+  assert.deepStrictEqual(e.call({ action: 'dailyInventory', token: e.tom }).items.map(x => x.lead_id), ['L1', 'L3']);
+  assert.strictEqual(e.call({ action: 'dailyInventory', token: e.george, agent: 'Tom' }).items.length, 2);
+  assert.strictEqual(e.call({ action: 'dailyInventory', token: e.yaser, agent: 'Tom' }).items.length, 0, 'agent param ignored for agents');
+  assert.strictEqual(e.call({ action: 'dailyInventory', token: e.george, agent: 'Nobody' }).error, 'unknown_agent');
+  e.call({ action: 'claim', token: e.yaser, sheet: S, row: 5, lead_id: 'L5' });
+  assert.strictEqual(e.set(e.george, [5], { agent: 'Tom' }).code, 403, "admin cannot put Yaser's lead in Tom's day");
+});
+
+test('daily inventory: clear removes today\'s set only', () => {
+  const e = diEnv();
+  e.set(e.tom, [2, 3]); e.set(e.yaser, [4]);
+  const r = e.call({ action: 'clearDailyInventory', token: e.tom });
+  assert.ok(r.ok); assert.strictEqual(r.removed, 2);
+  assert.strictEqual(e.call({ action: 'dailyInventory', token: e.tom }).items.length, 0);
+  assert.strictEqual(e.call({ action: 'dailyInventory', token: e.yaser }).items.length, 1);
+});
+
+test('daily inventory: no new use of the word session in Code.gs', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'apps-script', 'Code.gs'), 'utf8');
+  const block = src.slice(src.indexOf('// ───────────────────────── daily inventory'), src.indexOf('// ───────────────────────── EspoCRM call log ─────────────────────────\n\n// Returns'));
+  assert.ok(block.length > 1000);
+  assert.ok(!/session/i.test(block));
 });
 
 console.log('\n' + passed + ' tests passed');

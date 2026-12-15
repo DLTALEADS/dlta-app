@@ -147,6 +147,15 @@ body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: v
 .zip-chip { flex-shrink: 0; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 5px 10px; color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .zip-chip.on { background: #2D6BFF; border-color: #2D6BFF; color: #fff; }
 .zip-chip small { opacity: 0.7; font-weight: 600; margin-left: 3px; }
+.di-banner { background: #0E1F16; border: 1px solid #30D158; border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; font-size: 13px; color: #fff; }
+.di-banner.idle { background: var(--card); border-color: var(--border); color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.di-banner b { color: #30D158; }
+.di-banner .di-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.di-banner button { background: #1C1C1E; border: 1px solid #2A2A2E; border-radius: 8px; padding: 6px 10px; color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; font-family: inherit; }
+.di-banner button.go { background: #30D158; border-color: #30D158; color: #04210E; }
+.di-banner input { width: 100%; margin-top: 8px; background: #0a0a0f; border: 1px solid #2A2A2E; border-radius: 8px; padding: 8px 10px; color: #fff; font-size: 13px; font-family: inherit; box-sizing: border-box; }
+.lead-card.di-picked { border-color: #30D158; }
+.di-tag { font-size: 11px; color: #04210E; background: #30D158; border-radius: 6px; padding: 1px 6px; font-weight: 800; }
 .claimed-tag { font-size: 11px; color: #30D158; border: 1px solid #30D158; border-radius: 6px; padding: 1px 6px; }
 .back-btn { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; color: var(--text); font-size: 14px; font-weight: 700; cursor: pointer; }
 .detail-body { padding: 16px; }
@@ -414,6 +423,7 @@ textarea.field-input { min-height: 110px; resize: none; line-height: 1.6; }
     <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
   </div>
   <div class="list">
+    <div id="diBanner"></div>
     <div id="dripBanner"></div>
     <div class="count-label" id="countLabel"></div>
     <div id="leadList"><div class="loading"><div class="spinner"></div><div>Loading leads...</div></div></div>
@@ -844,8 +854,8 @@ var saving = false;
 var tmplPhone = '';
 
 // Approved canned SMS templates grouped by situation. Each message is an object:
-//   id        - stable template_id used to reference the template (matches the
-//               v2 drip-sequence copy doc; keep these exact).
+//   id        - stable template_id. Never reuse an id for different copy; new
+//               copy gets a new id.
 //   label     - short text shown in the text-menu dropdown.
 //   image_url - optional attachment path (infographic / business card). These are
 //               placeholders; the asset files still need to be produced/hosted and
@@ -855,24 +865,20 @@ var tmplPhone = '';
 //               address, written {PROPERTY_ADDRESS} in the copy doc) at selection time.
 var TEMPLATES = [
   {
-    category: "First Touch, Lis Pendens",
+    category: "First Touch",
     messages: [
-      { id: "lp_first_a", label: "Owner check", image_url: null, body: "Hi, this is {agent_name} with {company_name}. Are you the owner of {address}? I had a quick question about the property. Reply STOP to opt out." },
-      { id: "lp_first_b", label: "Right number?", image_url: null, body: "Hi, {agent_name} here, a local agent with {company_name}. Is this the right number for the owner of {address}? Reply STOP to opt out." }
-    ]
-  },
-  {
-    category: "First Touch, Notice of Sale",
-    messages: [
-      { id: "nos_first_a", label: "Sale date", image_url: null, body: "Hi, this is {agent_name} with {company_name}. Do you know the sale date set for {address}? There may still be options. Reply STOP to opt out." },
-      { id: "nos_first_b", label: "Owner check", image_url: null, body: "Hi, {agent_name} with {company_name}. Is this the owner of {address}? Want to make sure you know about the sale date. Reply STOP to opt out." }
+      { id: "ft_filing", label: "About the filing", image_url: null, body: "Hi, it's {agent_name} with Delta Realty. Wanted to make sure you knew about the filing on {address}. You have options. Quick call?" },
+      { id: "ft_prevent", label: "We prevent foreclosures", image_url: null, body: "Hi, {agent_name} here. Our office works to prevent foreclosures in the community. Wanted to make sure you knew about {address}. Can I help?" },
+      { id: "ft_local", label: "Local agent", image_url: null, body: "Hi, it's {agent_name}, a local agent in Oak Lawn. You have more options on {address} than you might think. Open to a call?" },
+      { id: "ft_keep_or_sell", label: "Keep or sell", image_url: null, body: "{agent_name} with Delta Realty. Whether you keep {address} or sell on your terms, I can help. Quick call?" },
+      { id: "ft_equity", label: "Equity snapshot", image_url: null, body: "Hi, {agent_name} here. Can I send you a free equity snapshot on {address}? No pressure." }
     ]
   },
   {
     category: "After a Voicemail",
     messages: [
-      { id: "vm_a", label: "Text or call?", image_url: null, body: "Hi, {agent_name} again. Just left you a voicemail about {address}. Is a text or a call better for you?" },
-      { id: "vm_b", label: "Good time?", image_url: null, body: "{agent_name} here. Tried calling about {address}. When is a good time to talk for 5 minutes?" }
+      { id: "vm_left", label: "Left a voicemail", image_url: null, body: "Hi, {agent_name} with Delta Realty. Just left you a voicemail about {address}. Text back anytime." },
+      { id: "vm_missed", label: "Sorry I missed you", image_url: null, body: "Sorry I missed you. {agent_name} here about {address}. Reply whenever works." }
     ]
   },
   {
@@ -885,17 +891,17 @@ var TEMPLATES = [
   {
     category: "Follow Up",
     messages: [
-      { id: "fu_options", label: "Options", image_url: null, body: "Hi, {agent_name}. There are a few ways to handle {address}: catch up, sell, or get legal help. Want me to walk you through them?" },
-      { id: "fu_guide", label: "1 page guide", image_url: "/assets/sms/lis_pendens_infographic.png", body: "Here's a 1 page guide on what the filing means for {address}. Any questions I can answer? {agent_name}" },
-      { id: "fu_attorney", label: "Attorney referral", image_url: null, body: "If keeping {address} is the goal, I work with a foreclosure defense attorney. Want me to connect you? {agent_name}" },
-      { id: "fu_card", label: "My card", image_url: "/assets/sms/business_card.png", body: "Here's my card so you have my info for {address}. Text me anytime with questions. {agent_name}" }
+      { id: "fu_keep_attorney_soft", label: "Attorney or sell", image_url: null, body: "{agent_name} again. Want to keep {address}? I can connect you with a foreclosure attorney. Selling? I can help there too. Not interested? Just say the word." },
+      { id: "fu_equity_numbers_soft", label: "Equity numbers", image_url: null, body: "Checking in on {address}. Want me to run your equity numbers? If you'd prefer I stop texting, let me know. {agent_name}, Delta Realty" },
+      { id: "fu_guide_soft", label: "1 page guide", image_url: "/assets/sms/lis_pendens_infographic.png", body: "Here's a 1 page guide on what the filing means for {address}. Any questions I can answer? Rather I didn't text? Just say so. {agent_name}" },
+      { id: "fu_card_soft", label: "My card", image_url: "/assets/sms/business_card.png", body: "Here's my card so you have my info for {address}. Text me anytime with questions, or tell me if you'd rather I stop. {agent_name}" }
     ]
   },
   {
     category: "Close the Loop",
     messages: [
-      { id: "close_a", label: "Keep or close?", image_url: null, body: "Hi, {agent_name}. Should I keep checking in about {address}, or close out your file?" },
-      { id: "close_b", label: "Last text", image_url: null, body: "Haven't heard back about {address}, so this is my last text. If anything changes, save this number. {agent_name}" }
+      { id: "close_keep_or_close", label: "Keep or close?", image_url: null, body: "Hi, {agent_name}. Should I keep checking in about {address}, or close out your file?" },
+      { id: "close_last_note", label: "Last note", image_url: null, body: "Last note from me on {address}. Save this number if anything changes. {agent_name}, Delta Realty" }
     ]
   }
 ];
@@ -1227,6 +1233,7 @@ function loadLeads() {
       applyPendingRestore();
       loadFollowUpTimes();
       loadDripQueue();
+      loadDailyInventory();
     })
     .catch(function(err) {
       pendingRestore = null;
@@ -1309,11 +1316,145 @@ function renderZipChips() {
   document.getElementById('zipChips').innerHTML = html;
 }
 
+// Prev/Next order: the daily inventory when the open lead is in it, else the list as shown.
+function navRows() {
+  var di = diRows();
+  return di.indexOf(currentId) !== -1 ? di : VISIBLE_ROWS;
+}
+
 function stepLead(dir) {
-  var i = VISIBLE_ROWS.indexOf(currentId);
+  var rows = navRows();
+  var i = rows.indexOf(currentId);
   if (i === -1) return;
-  var next = VISIBLE_ROWS[i + dir];
+  var next = rows[i + dir];
   if (next) openDetail(next);
+}
+
+// ───────── Daily inventory: today's fixed set of leads, in route order ─────────
+var DI = null;        // today's inventory from the server: { sheet, start, items, total_meters, total_seconds }
+var DI_PICK = null;   // rows picked so far while choosing today's set; null when not picking
+var DI_MAX = 23;      // same cap as the server (Google directions limit)
+var DI_START = '';    // start address typed while picking (kept across re-renders)
+
+function diStartKey() { return SESSION ? 'dlta_di_start_' + SESSION.name : ''; }
+
+// Inventory rows for the tab on screen that this agent can still see, in inventory order.
+function diRows() {
+  if (!DI || !DI.items || DI.sheet !== currentSource) return [];
+  var out = [];
+  for (var i = 0; i < DI.items.length; i++) if (getLead(DI.items[i].row)) out.push(DI.items[i].row);
+  return out;
+}
+
+function loadDailyInventory() {
+  if (!SESSION) return;
+  api('dailyInventory').then(function(res) {
+    DI = res && res.ok && res.items && res.items.length ? res : null;
+    renderList();
+    if (currentId) openDetailNav(currentId);
+  }).catch(function() {});
+}
+
+function diMiles(m) { return (m / 1609.34).toFixed(1) + ' mi'; }
+function diMins(s) { var m = Math.round(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm'; }
+function diSourceLabel(id) { for (var i = 0; i < SOURCES.length; i++) if (SOURCES[i].id === id) return SOURCES[i].label; return id; }
+
+function renderDiBanner() {
+  var el = document.getElementById('diBanner');
+  if (!el) return;
+  if (!SESSION) { el.innerHTML = ''; return; }
+  if (DI_PICK) {
+    el.innerHTML = '<div class="di-banner">🗺 Tap leads to pick today\'s inventory: <b>' + DI_PICK.length + '</b> of ' + DI_MAX +
+      '<input id="diStart" placeholder="Start address (for driving order, optional)" value="' + _escH(DI_START) + '" oninput="DI_START=this.value">' +
+      '<div class="di-btns"><button class="go" onclick="diSave()">Save' + (DI_PICK.length ? ' ' + DI_PICK.length : '') + '</button>' +
+      '<button onclick="diPickShown()">Add all shown</button><button onclick="diPickNone()">Unpick all</button>' +
+      '<button onclick="diCancel()">Cancel</button></div></div>';
+    return;
+  }
+  if (!DI) {
+    el.innerHTML = '<div class="di-banner idle"><span>No daily inventory set for today.</span><button onclick="diStartPick()">🗺 Plan today</button></div>';
+    return;
+  }
+  if (DI.sheet !== currentSource) {
+    el.innerHTML = '<div class="di-banner idle"><span>Today\'s inventory is on ' + _escH(diSourceLabel(DI.sheet)) + '.</span>' +
+      '<button onclick="setSource(\'' + DI.sheet + '\')">Switch</button></div>';
+    return;
+  }
+  var rows = diRows();
+  var drive = DI.total_meters ? ' · ' + diMiles(DI.total_meters) + ', ' + diMins(DI.total_seconds) + ' drive' : '';
+  var gone = DI.items.length - rows.length;
+  el.innerHTML = '<div class="di-banner">🗺 Today: <b>' + rows.length + '</b> lead' + (rows.length === 1 ? '' : 's') + drive +
+    (DI.total_meters ? '' : ' · in the order picked') +
+    (gone ? '<div style="color:#FF9F0A;margin-top:4px">' + gone + ' no longer yours (claimed by someone else)</div>' : '') +
+    '<div class="di-btns">' + (rows.length ? '<button class="go" onclick="diGo()">' + (diRows().indexOf(currentId) !== -1 ? 'Continue' : 'Start') + '</button>' : '') +
+    '<button onclick="diStartPick()">Change</button><button onclick="diClear()">Clear</button></div></div>';
+}
+
+// Opens the first lead of today's inventory not touched yet today (or the first one).
+function diGo() {
+  var rows = diRows();
+  var today = todayIso();
+  for (var i = 0; i < rows.length; i++) {
+    var l = getLead(rows[i]);
+    if (l && l.status === 'new' && !(l.followUp && l.followUp > today)) { openDetail(rows[i]); return; }
+  }
+  if (rows.length) openDetail(rows[0]);
+}
+
+function diStartPick() {
+  DI_PICK = diRows().slice();
+  DI_START = DI && DI.start ? DI.start : '';
+  if (!DI_START) try { DI_START = localStorage.getItem(diStartKey()) || ''; } catch (e) {}
+  renderList();
+}
+function diCancel() { DI_PICK = null; renderList(); }
+function diPickNone() { DI_PICK = []; renderList(); }
+function diPickShown() {
+  for (var i = 0; i < VISIBLE_ROWS.length && DI_PICK.length < DI_MAX; i++) {
+    if (DI_PICK.indexOf(VISIBLE_ROWS[i]) === -1) DI_PICK.push(VISIBLE_ROWS[i]);
+  }
+  if (VISIBLE_ROWS.length > DI_MAX) toast('Up to ' + DI_MAX + ' leads a day.');
+  renderList();
+}
+function diToggle(row) {
+  var i = DI_PICK.indexOf(row);
+  if (i !== -1) DI_PICK.splice(i, 1);
+  else if (DI_PICK.length >= DI_MAX) { toast('Up to ' + DI_MAX + ' leads a day.'); return; }
+  else DI_PICK.push(row);
+  renderList();
+}
+// List cards: tap picks while picking, opens the lead otherwise.
+function cardTap(row) { if (DI_PICK) diToggle(row); else openDetail(row); }
+
+function diSave() {
+  if (!DI_PICK || !DI_PICK.length) { toast('Pick at least one lead.'); return; }
+  var start = String(DI_START || '').trim();
+  try { localStorage.setItem(diStartKey(), start); } catch (e) {}
+  var picks = DI_PICK.map(function(r) { var l = getLead(r); return { row: r, lead_id: l ? l.leadId : '' }; });
+  toast(start ? 'Saving and routing...' : 'Saving...');
+  api('setDailyInventory', { sheet: currentSource, leads: picks, start: start }).then(function(res) {
+    if (!res.ok) {
+      if (res.error === 'too_many_leads') { toast('Up to ' + res.max + ' leads a day.'); return; }
+      if (res.error === 'no_leads') { toast('Pick at least one lead.'); return; }
+      DI_PICK = null;
+      handleOwnershipError(res);
+      return;
+    }
+    DI_PICK = null;
+    DI = res.items && res.items.length ? res : null;
+    toast(res.route === 'ok' ? 'Saved in driving order.' : res.route === 'failed' ? 'Saved in the order picked. Could not get a route.' : 'Saved.');
+    renderList();
+  }).catch(function(e) {
+    if (e && e.message === 'login_required') return;
+    alert('Could not save today\'s inventory. Check your connection and try again.');
+  });
+}
+
+function diClear() {
+  if (!confirm('Clear today\'s inventory? Next goes back to following the list.')) return;
+  api('clearDailyInventory').then(function(res) {
+    if (res && res.ok) { DI = null; renderList(); }
+  }).catch(function() {});
 }
 
 window.addEventListener('pagehide', saveView);
@@ -1344,6 +1485,7 @@ function logout() {
   try { localStorage.removeItem('dlta_session'); } catch (e) {}
   SESSION = null;
   leads = [];
+  DI = null; DI_PICK = null;
   loadCrmSync();
   closeDetail();
   showLogin();
@@ -1572,6 +1714,7 @@ function setSource(id) {
   activeTab = 'all';
   ZIP_SEL = [];
   CLAIMED_HERE = {};
+  DI_PICK = null;
   renderSourcePicker();
   saveView();
   // loadLeads() reads currentSource; all writes now also carry currentSource.
@@ -1646,6 +1789,7 @@ function renderList() {
   }
   VISIBLE_ROWS = filtered.map(function(x) { return x.row; });
   renderZipChips();
+  renderDiBanner();
   renderDripBanner();
   document.getElementById('countLabel').textContent = filtered.length + ' lead' + (filtered.length !== 1 ? 's' : '');
   if (!filtered.length) {
@@ -1657,6 +1801,7 @@ function renderList() {
     return;
   }
   var html = '';
+  var diRowsNow = diRows();
   for (var i = 0; i < filtered.length; i++) {
     var l = filtered[i];
     var chips = '';
@@ -1679,11 +1824,13 @@ function renderList() {
     var textTag = l.textSent ? '<span class="text-sent-tag">💬 Texted</span>' : '';
     if (ownerView === 'all' && l.assignedTo) textTag += '<span class="owner-tag">' + l.assignedTo + '</span>';
     if (CLAIMED_HERE[currentSource + '|' + l.row]) textTag += '<span class="claimed-tag">Claimed by you</span>';
+    var diPos = DI_PICK ? DI_PICK.indexOf(l.row) : diRowsNow.indexOf(l.row);
+    var diTag = diPos === -1 ? '' : '<span class="di-tag">' + (DI_PICK ? '✓ ' : 'Today #') + (diPos + 1) + '</span>';
     var dimmed = l.status === 'notinterested' || l.status === 'dnc';
-    html += '<div class="lead-card ' + (dimmed ? 'dimmed' : '') + '" onclick="openDetail(' + l.row + ')">';
+    html += '<div class="lead-card ' + (dimmed ? 'dimmed' : '') + (DI_PICK && diPos !== -1 ? ' di-picked' : '') + '" onclick="cardTap(' + l.row + ')">';
     html += '<div class="lead-name"><div class="dot ' + (DOT[l.status] || 'dot-new') + '"></div>' + l.name + '</div>';
     html += '<div class="lead-meta">' + l.address + ', ' + l.city + ' ' + l.zip + '</div>';
-    html += '<div class="lead-footer"><span class="status-pill ' + (PILL[l.status] || 'pill-new') + '">' + (PILL_LABEL[l.status] || 'New') + '</span>' + chips + fu + auctionTag + textTag + '</div>';
+    html += '<div class="lead-footer">' + diTag + '<span class="status-pill ' + (PILL[l.status] || 'pill-new') + '">' + (PILL_LABEL[l.status] || 'New') + '</span>' + chips + fu + auctionTag + textTag + '</div>';
     html += '</div>';
   }
   document.getElementById('leadList').innerHTML = html;
@@ -1698,14 +1845,21 @@ function openDetail(row) {
   currentId = row;
   var l = getLead(row);
   if (!l) return;
-  var idx = VISIBLE_ROWS.indexOf(row);
-  document.getElementById('detailNav').textContent = idx === -1 ? '' : (idx + 1) + ' of ' + VISIBLE_ROWS.length;
-  document.getElementById('prevLeadBtn').disabled = idx <= 0;
-  document.getElementById('nextLeadBtn').disabled = idx === -1 || idx >= VISIBLE_ROWS.length - 1;
+  openDetailNav(row);
   document.getElementById('detailView').classList.add('open');
   document.getElementById('detailView').scrollTop = 0;
   renderDetail();
   saveView();
+}
+
+// "3 of 12" plus Prev/Next state, from the inventory when the lead is in it.
+function openDetailNav(row) {
+  var rows = navRows();
+  var idx = rows.indexOf(row);
+  var label = rows !== VISIBLE_ROWS ? 'Today ' : '';
+  document.getElementById('detailNav').textContent = idx === -1 ? '' : label + (idx + 1) + ' of ' + rows.length;
+  document.getElementById('prevLeadBtn').disabled = idx <= 0;
+  document.getElementById('nextLeadBtn').disabled = idx === -1 || idx >= rows.length - 1;
 }
 
 function closeDetail() {
@@ -1994,12 +2148,13 @@ function doLookup() {
 var _renderDetailBase = renderDetail;
 renderDetail = function() {
   _renderDetailBase(); renderOwnerBar();
-  var i = VISIBLE_ROWS.indexOf(currentId);
+  var rows = navRows();
+  var i = rows.indexOf(currentId);
   var body = document.getElementById('detailBody');
-  if (body && i !== -1 && i < VISIBLE_ROWS.length - 1) {
+  if (body && i !== -1 && i < rows.length - 1) {
     var b = document.createElement('button');
     b.className = 'next-lead-big';
-    b.textContent = 'Next lead ›  (' + (i + 2) + ' of ' + VISIBLE_ROWS.length + ')';
+    b.textContent = 'Next lead ›  (' + (rows !== VISIBLE_ROWS ? 'today ' : '') + (i + 2) + ' of ' + rows.length + ')';
     b.onclick = function() { stepLead(1); };
     body.appendChild(b);
   }
