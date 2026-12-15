@@ -51,15 +51,15 @@ var DRIP_STEPS = [
 // Short, one bubble each, each asks for a reply. Wording rotates so texts are not identical.
 var DRIP_TEXTS = {
   intro: [
-    "Hi, it's {agent} with Delta Realty. Wanted to make sure you knew about the filing on {address}. You have options. Quick call? Reply STOP to opt out.",
-    'Hi, {agent} here. Our office works to prevent foreclosures in the community. Wanted to make sure you knew about {address}. Can I help? Reply STOP to opt out.',
-    "Hi, it's {agent}, a local agent in Oak Lawn. You have more options on {address} than you might think. Open to a call? Reply STOP to opt out.",
-    '{agent} with Delta Realty. Whether you keep {address} or sell on your terms, I can help. Quick call? Reply STOP to opt out.',
-    'Hi, {agent} here. Can I send you a free equity snapshot on {address}? No pressure. Reply STOP to opt out.'
+    "Hi, it's {agent} with Delta Realty. Wanted to make sure you knew about the filing on {address}. You have options. Quick call?",
+    'Hi, {agent} here. Our office works to prevent foreclosures in the community. Wanted to make sure you knew about {address}. Can I help?',
+    "Hi, it's {agent}, a local agent in Oak Lawn. You have more options on {address} than you might think. Open to a call?",
+    '{agent} with Delta Realty. Whether you keep {address} or sell on your terms, I can help. Quick call?',
+    'Hi, {agent} here. Can I send you a free equity snapshot on {address}? No pressure.'
   ],
   guide: [
-    '{agent} with Delta Realty. Here is a 1 page guide on what the filing means for {address}. Any questions? {image}',
-    'Quick guide on your timeline and options for {address}. Want me to walk you through it? {agent} {image}'
+    "{agent} with Delta Realty. Here is a 1 page guide on what the filing means for {address}. Any questions? Rather I didn't text? Just say so. {image}",
+    "Quick guide on your timeline and options for {address}. Want me to walk you through it? Rather I didn't text? Just say so. {agent} {image}"
   ],
   calls: [
     '{agent} again. Want to keep {address}? I can connect you with a foreclosure attorney. Selling? I can help there too.'
@@ -68,7 +68,7 @@ var DRIP_TEXTS = {
     'Checking in on {address}. Want me to run your equity numbers? {agent}, Delta Realty'
   ],
   checkin: [
-    'Hi, {agent}. Should I keep checking in about {address}, or close out your file? Reply STOP to opt out.',
+    'Hi, {agent}. Should I keep checking in about {address}, or close out your file?',
     'Last note from me on {address}. Save this number if anything changes. {agent}, Delta Realty'
   ]
 };
