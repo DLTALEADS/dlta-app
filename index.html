@@ -854,8 +854,8 @@ var saving = false;
 var tmplPhone = '';
 
 // Approved canned SMS templates grouped by situation. Each message is an object:
-//   id        - stable template_id used to reference the template (matches the
-//               v2 drip-sequence copy doc; keep these exact).
+//   id        - stable template_id. Never reuse an id for different copy; new
+//               copy gets a new id.
 //   label     - short text shown in the text-menu dropdown.
 //   image_url - optional attachment path (infographic / business card). These are
 //               placeholders; the asset files still need to be produced/hosted and
@@ -865,24 +865,20 @@ var tmplPhone = '';
 //               address, written {PROPERTY_ADDRESS} in the copy doc) at selection time.
 var TEMPLATES = [
   {
-    category: "First Touch, Lis Pendens",
+    category: "First Touch",
     messages: [
-      { id: "lp_first_a", label: "Owner check", image_url: null, body: "Hi, this is {agent_name} with {company_name}. Are you the owner of {address}? I had a quick question about the property. Reply STOP to opt out." },
-      { id: "lp_first_b", label: "Right number?", image_url: null, body: "Hi, {agent_name} here, a local agent with {company_name}. Is this the right number for the owner of {address}? Reply STOP to opt out." }
-    ]
-  },
-  {
-    category: "First Touch, Notice of Sale",
-    messages: [
-      { id: "nos_first_a", label: "Sale date", image_url: null, body: "Hi, this is {agent_name} with {company_name}. Do you know the sale date set for {address}? There may still be options. Reply STOP to opt out." },
-      { id: "nos_first_b", label: "Owner check", image_url: null, body: "Hi, {agent_name} with {company_name}. Is this the owner of {address}? Want to make sure you know about the sale date. Reply STOP to opt out." }
+      { id: "ft_filing", label: "About the filing", image_url: null, body: "Hi, it's {agent_name} with Delta Realty. Wanted to make sure you knew about the filing on {address}. You have options. Quick call?" },
+      { id: "ft_prevent", label: "We prevent foreclosures", image_url: null, body: "Hi, {agent_name} here. Our office works to prevent foreclosures in the community. Wanted to make sure you knew about {address}. Can I help?" },
+      { id: "ft_local", label: "Local agent", image_url: null, body: "Hi, it's {agent_name}, a local agent in Oak Lawn. You have more options on {address} than you might think. Open to a call?" },
+      { id: "ft_keep_or_sell", label: "Keep or sell", image_url: null, body: "{agent_name} with Delta Realty. Whether you keep {address} or sell on your terms, I can help. Quick call?" },
+      { id: "ft_equity", label: "Equity snapshot", image_url: null, body: "Hi, {agent_name} here. Can I send you a free equity snapshot on {address}? No pressure." }
     ]
   },
   {
     category: "After a Voicemail",
     messages: [
-      { id: "vm_a", label: "Text or call?", image_url: null, body: "Hi, {agent_name} again. Just left you a voicemail about {address}. Is a text or a call better for you?" },
-      { id: "vm_b", label: "Good time?", image_url: null, body: "{agent_name} here. Tried calling about {address}. When is a good time to talk for 5 minutes?" }
+      { id: "vm_left", label: "Left a voicemail", image_url: null, body: "Hi, {agent_name} with Delta Realty. Just left you a voicemail about {address}. Text back anytime." },
+      { id: "vm_missed", label: "Sorry I missed you", image_url: null, body: "Sorry I missed you. {agent_name} here about {address}. Reply whenever works." }
     ]
   },
   {
@@ -895,17 +891,17 @@ var TEMPLATES = [
   {
     category: "Follow Up",
     messages: [
-      { id: "fu_options", label: "Options", image_url: null, body: "Hi, {agent_name}. There are a few ways to handle {address}: catch up, sell, or get legal help. Want me to walk you through them?" },
-      { id: "fu_guide", label: "1 page guide", image_url: "/assets/sms/lis_pendens_infographic.png", body: "Here's a 1 page guide on what the filing means for {address}. Any questions I can answer? {agent_name}" },
-      { id: "fu_attorney", label: "Attorney referral", image_url: null, body: "If keeping {address} is the goal, I work with a foreclosure defense attorney. Want me to connect you? {agent_name}" },
-      { id: "fu_card", label: "My card", image_url: "/assets/sms/business_card.png", body: "Here's my card so you have my info for {address}. Text me anytime with questions. {agent_name}" }
+      { id: "fu_keep_attorney_soft", label: "Attorney or sell", image_url: null, body: "{agent_name} again. Want to keep {address}? I can connect you with a foreclosure attorney. Selling? I can help there too. Not interested? Just say the word." },
+      { id: "fu_equity_numbers_soft", label: "Equity numbers", image_url: null, body: "Checking in on {address}. Want me to run your equity numbers? If you'd prefer I stop texting, let me know. {agent_name}, Delta Realty" },
+      { id: "fu_guide_soft", label: "1 page guide", image_url: "/assets/sms/lis_pendens_infographic.png", body: "Here's a 1 page guide on what the filing means for {address}. Any questions I can answer? Rather I didn't text? Just say so. {agent_name}" },
+      { id: "fu_card_soft", label: "My card", image_url: "/assets/sms/business_card.png", body: "Here's my card so you have my info for {address}. Text me anytime with questions, or tell me if you'd rather I stop. {agent_name}" }
     ]
   },
   {
     category: "Close the Loop",
     messages: [
-      { id: "close_a", label: "Keep or close?", image_url: null, body: "Hi, {agent_name}. Should I keep checking in about {address}, or close out your file?" },
-      { id: "close_b", label: "Last text", image_url: null, body: "Haven't heard back about {address}, so this is my last text. If anything changes, save this number. {agent_name}" }
+      { id: "close_keep_or_close", label: "Keep or close?", image_url: null, body: "Hi, {agent_name}. Should I keep checking in about {address}, or close out your file?" },
+      { id: "close_last_note", label: "Last note", image_url: null, body: "Last note from me on {address}. Save this number if anything changes. {agent_name}, Delta Realty" }
     ]
   }
 ];

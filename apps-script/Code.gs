@@ -51,25 +51,25 @@ var DRIP_STEPS = [
 // Short, one bubble each, each asks for a reply. Wording rotates so texts are not identical.
 var DRIP_TEXTS = {
   intro: [
-    'Hi, this is {agent} with Delta Realty. Are you the owner of {address}? I had a quick question. Reply STOP to opt out.',
-    'Hi, {agent} here, a local agent with Delta Realty. Is this the right number for the owner of {address}? Reply STOP to opt out.',
-    'Hi, {agent} with Delta Realty. Do you have a minute this week to talk about {address}? Reply STOP to opt out.'
+    "Hi, it's {agent} with Delta Realty. Wanted to make sure you knew about the filing on {address}. You have options. Quick call?",
+    'Hi, {agent} here. Our office works to prevent foreclosures in the community. Wanted to make sure you knew about {address}. Can I help?',
+    "Hi, it's {agent}, a local agent in Oak Lawn. You have more options on {address} than you might think. Open to a call?",
+    '{agent} with Delta Realty. Whether you keep {address} or sell on your terms, I can help. Quick call?',
+    'Hi, {agent} here. Can I send you a free equity snapshot on {address}? No pressure.'
   ],
   guide: [
-    '{agent} with Delta Realty. Here is a 1 page guide on what the filing means for {address}. Any questions? {image}',
-    'Quick guide on your timeline and options for {address}. Want me to walk you through it? {agent} {image}'
+    "{agent} with Delta Realty. Here is a 1 page guide on what the filing means for {address}. Any questions? Rather I didn't text? Just say so. {image}",
+    "Quick guide on your timeline and options for {address}. Want me to walk you through it? If you'd rather I stop texting, just say so. {agent} {image}"
   ],
   calls: [
-    'Bet you are getting a lot of calls about {address}. Want straight answers with no pressure? {agent}, Delta Realty',
-    'Hi, {agent} again. Is keeping {address} the goal, or are you open to selling?'
+    '{agent} again. Want to keep {address}? I can connect you with a foreclosure attorney. Selling? I can help there too. Not interested? Just say the word.'
   ],
   options: [
-    'Options for {address} usually include catching up, a loan change, a sale, or legal help. Want to know which fits? {agent}',
-    'Do you know your reinstatement and payoff numbers for {address}? I can help you get them. {agent}, Delta Realty'
+    "Checking in on {address}. Want me to run your equity numbers? If you'd prefer I stop texting, let me know. {agent}, Delta Realty"
   ],
   checkin: [
-    'Hi, {agent}. Should I keep checking in about {address}, or close out your file? Reply STOP to opt out.',
-    'Last check in on {address} from me. If anything changes, save this number. {agent}, Delta Realty'
+    'Hi, {agent}. Should I keep checking in about {address}, or close out your file?',
+    'Last note from me on {address}. Save this number if anything changes. {agent}, Delta Realty'
   ]
 };
 var DRIP_IMAGES = {
