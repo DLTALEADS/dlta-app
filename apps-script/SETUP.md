@@ -105,6 +105,29 @@ is public):
 Fill espo_user_id in the agents tab with each agent's Espo User id (open the
 user in Espo; the id is the last part of the URL).
 
+## Daily inventory
+
+An agent declares a fixed set of leads for the day (up to 23, all from one lead
+tab) and the app routes it. Stored in the `daily_inventory` tab (setup creates
+it): one row per lead, per agent, per day, with its position. Declaring again
+replaces that agent's set for today; earlier days stay as history.
+
+- With a start address, Google Maps (Apps Script `Maps.newDirectionFinder`, no
+  API key) orders the stops for the shortest round trip from the start and
+  back, and stores miles and drive time. Leads with no street address go last.
+- With no start address, or if Maps fails or hits its daily quota, the set is
+  still saved, in the order the agent picked.
+- Declaring never claims a lead. Agents can only use their own and pool leads;
+  admins can declare for an agent (`agent` in the request).
+- While the open lead is in today's inventory, Prev, Next and the big Next lead
+  button follow the inventory order. On any other lead they follow the list.
+
+Actions: `dailyInventory` (read today's set), `setDailyInventory`
+(`sheet`, `leads: [{row, lead_id}]`, optional `start`), `clearDailyInventory`.
+
+After pasting the new Code.gs, run `setup` once; Apps Script may ask you to
+authorize the Maps service.
+
 ## Updating the script later
 
 Deploy > Manage deployments > pencil icon > Version: New version > Deploy.
@@ -112,4 +135,6 @@ This keeps the same URL, so the dialer needs no change.
 
 ## Tests
 
-`node tests/api.test.js` runs the backend against a fake Sheet.
+`node tests/api.test.js` runs the backend against a fake Sheet (and a fake
+Maps directions service). The daily inventory screens have a manual checklist
+in `tests/daily-inventory-checklist.md`.

@@ -99,6 +99,13 @@ var ESPO_LABELS = {
   notinterested: 'Not Interested', dnc: 'DNC', listed: 'Listed', referred: 'Referred',
   'door knock': 'Door Knock', 'mail sent': 'Mail Sent', 'letter sent': 'Letter Sent', text: 'Text Sent'
 };
+// ───── Daily inventory: the fixed set of leads an agent works today, in route order ─────
+// One set per agent per day, from one lead tab. Declaring again replaces today's set.
+var DI_TAB = 'daily_inventory';
+var DI_HEADERS = ['di_date', 'agent', 'sheet', 'position', 'lead_row', 'lead_id', 'address', 'routed',
+  'leg_meters', 'leg_seconds', 'total_meters', 'total_seconds', 'start', 'created_at'];
+// Google Directions takes up to 25 stops between start and end; stay under it.
+var DI_MAX_LEADS = 23;
 var TOKEN_HOURS = 12;
 var MAX_BAD_PINS = 5;
 var LOCKOUT_SECONDS = 15 * 60;
@@ -152,6 +159,9 @@ function setup() {
   }
   if (!ss.getSheetByName(APPT_TAB)) {
     ss.insertSheet(APPT_TAB).appendRow(APPT_HEADERS);
+  }
+  if (!ss.getSheetByName(DI_TAB)) {
+    ss.insertSheet(DI_TAB).appendRow(DI_HEADERS);
   }
   // Daily sweep that returns missed follow-ups to the pool (6am).
   var hasSweep = ScriptApp.getProjectTriggers().some(function (t) {
@@ -220,6 +230,9 @@ function route_(req) {
   if (action === 'appts') return listAppts_(user);
   if (action === 'addAppt') return withLock_(function () { return addAppt_(user, req); });
   if (action === 'deleteAppt') return withLock_(function () { return deleteAppt_(user, req); });
+  if (action === 'dailyInventory') return dailyInventory_(user, req);
+  if (action === 'setDailyInventory') return setDailyInventory_(user, req);
+  if (action === 'clearDailyInventory') return withLock_(function () { return clearDailyInventory_(user, req); });
   if (action === 'espoStatus') {
     if (user.r !== 'admin') return { ok: false, code: 403, error: 'admin_only' };
     return espoStatus_();
@@ -620,6 +633,164 @@ function deleteAppt_(user, req) {
     return { ok: true };
   }
   return { ok: false, code: 404, error: 'not_found' };
+}
+
+// ───────────────────────── daily inventory ─────────────────────────
+
+function diSheet_() {
+  var ss = SpreadsheetApp.openById(SHEET_ID);
+  var sh = ss.getSheetByName(DI_TAB);
+  if (!sh) { sh = ss.insertSheet(DI_TAB); sh.appendRow(DI_HEADERS); }
+  return sh;
+}
+
+// Whose inventory: your own, or (admin) the agent named in req.agent.
+function diAgent_(user, req) {
+  if (user.r !== 'admin' || !req.agent) return { name: user.n };
+  var name = String(req.agent).trim();
+  if (listAgents_().agents.indexOf(name) === -1) return { err: { ok: false, code: 400, error: 'unknown_agent' } };
+  return { name: name };
+}
+
+// The Sheet turns "2026-12-15" into a Date; compare as yyyy-mm-dd either way.
+function diDay_(v) {
+  var d = toDate_(v);
+  return d ? isoDay_(d) : '';
+}
+
+// Today's rows for one agent, as { i: 0-based row index, v: values }.
+function diRows_(sh, agent, day) {
+  var rows = sh.getDataRange().getValues();
+  var out = [];
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][1]).trim() === agent && diDay_(rows[i][0]) === day) out.push({ i: i, v: rows[i] });
+  }
+  return out;
+}
+
+function dailyInventory_(user, req) {
+  var who = diAgent_(user, req);
+  if (who.err) return who.err;
+  var day = isoDay_(new Date());
+  var rows = diRows_(diSheet_(), who.name, day);
+  rows.sort(function (a, b) { return Number(a.v[3]) - Number(b.v[3]); });
+  var items = rows.map(function (r) {
+    return { position: Number(r.v[3]), row: Number(r.v[4]), lead_id: String(r.v[5]), address: String(r.v[6]),
+      routed: r.v[7] === true || String(r.v[7]).toUpperCase() === 'TRUE',
+      leg_meters: Number(r.v[8]) || 0, leg_seconds: Number(r.v[9]) || 0 };
+  });
+  var first = rows.length ? rows[0].v : null;
+  return { ok: true, agent: who.name, date: day, sheet: first ? String(first[2]) : '', start: first ? String(first[12]) : '',
+    total_meters: first ? Number(first[10]) || 0 : 0, total_seconds: first ? Number(first[11]) || 0 : 0, items: items };
+}
+
+// Declares today's set: { sheet, leads: [{ row, lead_id }], start: 'address' (optional), agent (admin) }.
+// With a start address the stops are put in driving order (round trip from start).
+// The route is a bonus: if Maps fails the set is still saved, in the order given.
+function setDailyInventory_(user, req) {
+  var who = diAgent_(user, req);
+  if (who.err) return who.err;
+  var sh = leadSheet_(req.sheet);
+  var asked = Array.isArray(req.leads) ? req.leads : [];
+  var seen = {}, picks = [];
+  asked.forEach(function (x) {
+    var row = Number(x && x.row);
+    if (row && !seen[row]) { seen[row] = true; picks.push({ row: row, lead_id: String(x.lead_id || '') }); }
+  });
+  if (!picks.length) return { ok: false, code: 400, error: 'no_leads' };
+  if (picks.length > DI_MAX_LEADS) return { ok: false, code: 400, error: 'too_many_leads', max: DI_MAX_LEADS };
+
+  var values = sh.getDataRange().getValues();
+  var c = {};
+  values[0].map(String).forEach(function (h, i) { c[h] = i; });
+  for (var k = 0; k < picks.length; k++) {
+    var p = picks[k];
+    var v = p.row >= 2 && p.row <= values.length ? values[p.row - 1] : null;
+    if (!v) return { ok: false, code: 404, error: 'no_such_row', row: p.row };
+    if (p.lead_id && c.lead_id !== undefined && String(v[c.lead_id]) !== p.lead_id) {
+      return { ok: false, code: 409, error: 'row_moved_reload', row: p.row };
+    }
+    var owner = c.assigned_to === undefined ? '' : String(v[c.assigned_to] || '').trim();
+    if (owner && owner !== who.name) return { ok: false, code: 403, error: 'owned_by_someone_else', owner: owner, row: p.row };
+    p.lead_id = c.lead_id === undefined ? p.lead_id : String(v[c.lead_id] || '');
+    var street = String(v[c.address_street] || v[c.address_full] || '').trim();
+    p.address = street ? [street, v[c.address_city], [v[c.address_state], v[c.address_zip]].join(' ')]
+      .map(function (s) { return String(s || '').trim(); }).filter(String).join(', ') : '';
+  }
+
+  var start = String(req.start || '').trim();
+  var withAddr = picks.filter(function (p) { return p.address; });
+  var noAddr = picks.filter(function (p) { return !p.address; });
+  var ordered = picks, route = 'not_requested', routeError = '', total = { m: 0, s: 0 };
+  if (start && withAddr.length) {
+    try {
+      var r = diRoute_(start, withAddr.map(function (p) { return p.address; }));
+      ordered = r.order.map(function (j, n) {
+        var p = withAddr[j];
+        p.routed = true; p.leg_m = r.legs[n].m; p.leg_s = r.legs[n].s;
+        return p;
+      }).concat(noAddr);
+      total = r.total;
+      route = 'ok';
+    } catch (err) {
+      route = 'failed';
+      routeError = String(err && err.message || err).slice(0, 200);
+    }
+  }
+
+  var now = new Date();
+  var day = isoDay_(now);
+  var saved = withLock_(function () {
+    var di = diSheet_();
+    var old = diRows_(di, who.name, day);
+    for (var j = old.length - 1; j >= 0; j--) di.deleteRow(old[j].i + 1);
+    ordered.forEach(function (p, n) {
+      di.appendRow([day, who.name, req.sheet, n + 1, p.row, p.lead_id, p.address, !!p.routed,
+        p.leg_m || '', p.leg_s || '', total.m || '', total.s || '', start, now.toISOString()]);
+    });
+    return { ok: true };
+  });
+  if (!saved.ok) return saved;
+  var out = dailyInventory_(user, req);
+  out.route = route;
+  if (routeError) out.route_error = routeError;
+  return out;
+}
+
+// Asks Google for a round trip from start through every address, stops reordered for the shortest drive.
+// Returns { order: [index into addresses], legs: [{ m, s }] one per stop, total: { m, s } incl. the drive back }.
+function diRoute_(start, addresses) {
+  var f = Maps.newDirectionFinder()
+    .setOrigin(start)
+    .setDestination(start)
+    .setMode(Maps.DirectionFinder.Mode.DRIVING)
+    .setOptimizeWaypoints(true);
+  addresses.forEach(function (a) { f.addWaypoint(a); });
+  var d = f.getDirections();
+  if (!d || d.status !== 'OK' || !d.routes || !d.routes.length) throw new Error('directions ' + ((d && d.status) || 'no_response'));
+  var route = d.routes[0];
+  var order = route.waypoint_order || addresses.map(function (a, i) { return i; });
+  var legs = route.legs || [];
+  var check = order.slice().sort(function (a, b) { return a - b; });
+  if (check.length !== addresses.length || check.some(function (x, i) { return x !== i; }) || legs.length < addresses.length) {
+    throw new Error('directions bad_route');
+  }
+  var total = { m: 0, s: 0 };
+  var out = legs.map(function (l) {
+    var m = Number(l && l.distance && l.distance.value) || 0, s = Number(l && l.duration && l.duration.value) || 0;
+    total.m += m; total.s += s;
+    return { m: m, s: s };
+  });
+  return { order: order, legs: out.slice(0, addresses.length), total: total };
+}
+
+function clearDailyInventory_(user, req) {
+  var who = diAgent_(user, req);
+  if (who.err) return who.err;
+  var di = diSheet_();
+  var old = diRows_(di, who.name, isoDay_(new Date()));
+  for (var j = old.length - 1; j >= 0; j--) di.deleteRow(old[j].i + 1);
+  return { ok: true, removed: old.length };
 }
 
 // ───────────────────────── EspoCRM call log ─────────────────────────
