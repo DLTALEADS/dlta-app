@@ -1842,11 +1842,15 @@ function getLead(row) {
 }
 
 function openDetail(row) {
-  currentId = row;
   var l = getLead(row);
   if (!l) return;
+  currentId = row;
+  var dv = document.getElementById('detailView');
+  // Opening a lead adds one history entry so Back closes it, even on the first
+  // screen after a load. Prev/Next while it is open add nothing.
+  if (!dv.classList.contains('open')) history.pushState({ tab: typeof activeScreen === 'string' ? activeScreen : 'leads', lead: true }, '');
   openDetailNav(row);
-  document.getElementById('detailView').classList.add('open');
+  dv.classList.add('open');
   document.getElementById('detailView').scrollTop = 0;
   renderDetail();
   saveView();
@@ -1866,6 +1870,8 @@ function closeDetail() {
   document.getElementById('detailView').classList.remove('open');
   currentId = null;
   saveView();
+  // Closed by the Back button on screen or by the app: drop the lead's history entry too.
+  if (history.state && history.state.lead) history.back();
 }
 
 function renderDetail() {
@@ -2321,12 +2327,11 @@ history.replaceState({ tab: activeScreen }, '');
 window.addEventListener('popstate', function(e) {
   var tab = e.state && e.state.tab;
   if (!tab) return;
-  // The lead detail covers every screen, so Back closes it first and stays on
-  // the current screen (the entry we just left is put back).
-  if (currentId !== null && document.getElementById('detailView').classList.contains('open')) {
+  // Back from an open lead pops the entry openDetail added: close the lead and
+  // stay on the screen under it.
+  if (document.getElementById('detailView').classList.contains('open')) {
     closeDetail();
-    history.pushState({ tab: activeScreen }, '');
-    return;
+    if (tab === activeScreen) return;
   }
   showTab(tab, true);
 });
